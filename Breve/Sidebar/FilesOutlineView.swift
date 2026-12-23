@@ -1,0 +1,539 @@
+import AppKit
+import BreveCore
+import SwiftUI
+
+/// One store's section of the Files tree.
+struct OutlineSection: Equatable {
+    var store: StoreKind
+    var tree: [TreeNode]
+}
+
+/// What the outline asks its owner to do. Implemented by `WindowModel`.
+struct FilesOutlineActions {
+    var newNote: () -> Void
+    var newFolder: () -> Void
+    var rename: (_ store: StoreKind, _ folderID: Folder.ID, _ name: String) -> Void
+    var trash: (Set<SidebarItem>) -> Void
+    /// Moves dragged items (encoded with `SidebarItem.dragString`) into a folder or a store's
+    /// top level. Returns whether anything moved.
+    var move: (_ dragStrings: [String], _ folderID: Folder.ID?, _ store: StoreKind) -> Bool
+}
+
+/// The Files tree, built on `NSOutlineView` for native drag and drop (one drop system with the
+/// standard drop-on-folder highlight), inline renaming, and keyboard handling.
+struct FilesOutlineView: NSViewRepresentable {
+    var sections: [OutlineSection]
+    @Binding var selection: SidebarItem?
+    /// Set to a folder to start renaming it inline; cleared once editing begins.
+    @Binding var renameRequest: WindowModel.RenameRequest?
+    var actions: FilesOutlineActions
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let outline = SidebarOutlineView()
+        outline.style = .sourceList
+        outline.headerView = nil
+        outline.floatsGroupRows = false
+        outline.allowsMultipleSelection = false
+        outline.autoresizesOutlineColumn = true
+        let column = NSTableColumn(identifier: .init("main"))
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+
+        outline.registerForDraggedTypes([.breveSidebarItem])
+        outline.setDraggingSourceOperationMask(.move, forLocal: true)
+
+        let coordinator = context.coordinator
+        outline.dataSource = coordinator
+        outline.delegate = coordinator
+        outline.menu = coordinator.makeMenu()
+        outline.onDelete = { [weak coordinator] in coordinator?.trashSelection() }
+        outline.onReturn = { [weak coordinator] in coordinator?.renameSelectedFolder() }
+        coordinator.outline = outline
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = outline
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.update(sections: sections)
+        coordinator.syncSelection(selection)
+        if let request = renameRequest {
+            coordinator.beginRenaming(store: request.store, folderID: request.folderID)
+            // Clear after this update pass; mutating a binding during an update isn't allowed.
+            Task { @MainActor in renameRequest = nil }
+        }
+    }
+
+    // MARK: - Coordinator
+
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate,
+        NSTextFieldDelegate
+    {
+        var parent: FilesOutlineView?
+        weak var outline: SidebarOutlineView?
+
+        private var roots: [OutlineNode] = []
+        /// Nodes by key, reused across updates so the outline keeps its expansion state.
+        private var nodes: [OutlineNode.Key: OutlineNode] = [:]
+        private var expanded: Set<OutlineNode.Key> = []
+        private var lastSections: [OutlineSection] = []
+        private var pendingSections: [OutlineSection]?
+        /// True while selection is being changed programmatically, so it isn't echoed back.
+        private var isSyncingSelection = false
+        private var editingNode: OutlineNode?
+        /// A rename requested for a folder that isn't in the tree yet (e.g. just created, and the
+        /// database observation hasn't delivered it). Retried after each update.
+        private var pendingRename: (store: StoreKind, folderID: Folder.ID)?
+
+        // MARK: Updating
+
+        func update(sections: [OutlineSection]) {
+            guard sections != lastSections else { return }
+            // Reloading would end an inline rename; apply the change when editing finishes.
+            guard editingNode == nil else {
+                pendingSections = sections
+                return
+            }
+            lastSections = sections
+
+            var seen: [OutlineNode.Key: OutlineNode] = [:]
+            func node(for key: OutlineNode.Key, kind: OutlineNode.Kind, parent: OutlineNode?) -> OutlineNode {
+                let node = nodes[key] ?? OutlineNode(key: key, kind: kind)
+                node.kind = kind
+                node.parent = parent
+                seen[key] = node
+                return node
+            }
+            func build(_ trees: [TreeNode], store: StoreKind, parent: OutlineNode) -> [OutlineNode] {
+                trees.map { tree in
+                    let item = SidebarItem(store: store, node: tree.id)
+                    switch tree {
+                    case .folder(let folder, let children):
+                        let folderNode = node(for: .item(item), kind: .folder(store, folder), parent: parent)
+                        folderNode.children = build(children, store: store, parent: folderNode)
+                        return folderNode
+                    case .note(let note):
+                        let noteNode = node(for: .item(item), kind: .note(store, note), parent: parent)
+                        noteNode.children = []
+                        return noteNode
+                    }
+                }
+            }
+
+            roots = sections.map { section in
+                let sectionNode = node(for: .section(section.store), kind: .section(section.store), parent: nil)
+                sectionNode.children = build(section.tree, store: section.store, parent: sectionNode)
+                return sectionNode
+            }
+            nodes = seen
+            expanded.formIntersection(seen.keys)
+
+            guard let outline else { return }
+            isSyncingSelection = true
+            defer { isSyncingSelection = false }
+            outline.reloadData()
+            for root in roots {
+                outline.expandItem(root)
+            }
+            restoreExpansion(of: roots, in: outline)
+            syncSelection(parent?.selection, force: true)
+            if let pendingRename {
+                beginRenaming(store: pendingRename.store, folderID: pendingRename.folderID)
+            }
+        }
+
+        private func restoreExpansion(of nodes: [OutlineNode], in outline: NSOutlineView) {
+            for node in nodes where expanded.contains(node.key) {
+                outline.expandItem(node)
+                restoreExpansion(of: node.children, in: outline)
+            }
+            for node in nodes where node.isSection {
+                restoreExpansion(of: node.children, in: outline)
+            }
+        }
+
+        // MARK: Selection
+
+        func syncSelection(_ selection: SidebarItem?, force: Bool = false) {
+            guard let outline else { return }
+            let current = (outline.item(atRow: outline.selectedRow) as? OutlineNode)?.sidebarItem
+            guard force || current != selection else { return }
+            isSyncingSelection = true
+            defer { isSyncingSelection = false }
+
+            guard let selection, let node = nodes[.item(selection)] else {
+                outline.deselectAll(nil)
+                return
+            }
+            reveal(node, in: outline)
+            let row = outline.row(forItem: node)
+            if row >= 0 {
+                outline.selectRowIndexes([row], byExtendingSelection: false)
+                outline.scrollRowToVisible(row)
+            }
+        }
+
+        /// Expands every ancestor of `node` so it has a row.
+        private func reveal(_ node: OutlineNode, in outline: NSOutlineView) {
+            var ancestors: [OutlineNode] = []
+            var current = node.parent
+            while let ancestor = current {
+                ancestors.append(ancestor)
+                current = ancestor.parent
+            }
+            for ancestor in ancestors.reversed() {
+                outline.expandItem(ancestor)
+                if !ancestor.isSection { expanded.insert(ancestor.key) }
+            }
+        }
+
+        func outlineViewSelectionDidChange(_ notification: Notification) {
+            guard !isSyncingSelection, let outline else { return }
+            let item = (outline.item(atRow: outline.selectedRow) as? OutlineNode)?.sidebarItem
+            if parent?.selection != item {
+                parent?.selection = item
+            }
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+            guard let node = item as? OutlineNode else { return false }
+            return !node.isSection
+        }
+
+        func outlineViewItemDidExpand(_ notification: Notification) {
+            if let node = notification.userInfo?["NSObject"] as? OutlineNode, !node.isSection {
+                expanded.insert(node.key)
+            }
+        }
+
+        func outlineViewItemDidCollapse(_ notification: Notification) {
+            if let node = notification.userInfo?["NSObject"] as? OutlineNode {
+                expanded.remove(node.key)
+            }
+        }
+
+        // MARK: Data source
+
+        func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+            (item as? OutlineNode)?.children.count ?? roots.count
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+            (item as? OutlineNode)?.children[index] ?? roots[index]
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+            guard let node = item as? OutlineNode else { return false }
+            // Folders are expandable even when empty, so it's clear they can hold notes.
+            return node.isSection || node.isFolder
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
+            (item as? OutlineNode)?.isSection ?? false
+        }
+
+        // MARK: Cells
+
+        func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+            guard let node = item as? OutlineNode else { return nil }
+            switch node.kind {
+            case .section(let store):
+                let cell = headerCell(in: outlineView)
+                cell.textField?.stringValue = String(localized: store.title)
+                return cell
+            case .folder(_, let folder):
+                let cell = itemCell(in: outlineView)
+                cell.textField?.stringValue = folder.name
+                cell.textField?.textColor = .labelColor
+                cell.imageView?.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+                return cell
+            case .note(_, let note):
+                let cell = itemCell(in: outlineView)
+                if note.title.isEmpty {
+                    cell.textField?.stringValue = String(localized: "Untitled")
+                    cell.textField?.textColor = .secondaryLabelColor
+                } else {
+                    cell.textField?.stringValue = note.title
+                    cell.textField?.textColor = .labelColor
+                }
+                cell.imageView?.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+                return cell
+            }
+        }
+
+        private func headerCell(in outlineView: NSOutlineView) -> NSTableCellView {
+            let identifier = NSUserInterfaceItemIdentifier("header")
+            if let cell = outlineView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView {
+                return cell
+            }
+            let cell = NSTableCellView()
+            cell.identifier = identifier
+            let text = NSTextField(labelWithString: "")
+            text.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(text)
+            cell.textField = text
+            NSLayoutConstraint.activate([
+                text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                text.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor),
+                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
+        }
+
+        private func itemCell(in outlineView: NSOutlineView) -> NSTableCellView {
+            let identifier = NSUserInterfaceItemIdentifier("item")
+            if let cell = outlineView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView {
+                return cell
+            }
+            let cell = NSTableCellView()
+            cell.identifier = identifier
+            let image = NSImageView()
+            let text = NSTextField(labelWithString: "")
+            text.lineBreakMode = .byTruncatingTail
+            text.delegate = self
+            for view in [image, text] as [NSView] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(view)
+            }
+            cell.imageView = image
+            cell.textField = text
+            NSLayoutConstraint.activate([
+                image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                image.widthAnchor.constraint(equalToConstant: 16),
+                text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6),
+                text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
+        }
+
+        // MARK: Drag and drop
+
+        func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
+            guard let sidebarItem = (item as? OutlineNode)?.sidebarItem else { return nil }
+            let pasteboardItem = NSPasteboardItem()
+            pasteboardItem.setString(sidebarItem.dragString, forType: .breveSidebarItem)
+            return pasteboardItem
+        }
+
+        func outlineView(
+            _ outlineView: NSOutlineView,
+            validateDrop info: any NSDraggingInfo,
+            proposedItem item: Any?,
+            proposedChildIndex index: Int
+        ) -> NSDragOperation {
+            // Items are sorted by name, so drops always go *onto* a folder or section header,
+            // never between rows. Retarget anything else to the containing folder or section.
+            guard var target = item as? OutlineNode else { return [] }
+            if target.isNote, let container = target.parent {
+                target = container
+            }
+            let dragged = draggedItems(info)
+            guard !dragged.isEmpty, dragged.allSatisfy({ isValidMove($0, onto: target) }) else { return [] }
+            outlineView.setDropItem(target, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .move
+        }
+
+        func outlineView(
+            _ outlineView: NSOutlineView,
+            acceptDrop info: any NSDraggingInfo,
+            item: Any?,
+            childIndex index: Int
+        ) -> Bool {
+            guard let target = item as? OutlineNode, let store = target.store else { return false }
+            let strings = draggedItems(info).map(\.dragString)
+            return parent?.actions.move(strings, target.folderID, store) ?? false
+        }
+
+        private func draggedItems(_ info: any NSDraggingInfo) -> [SidebarItem] {
+            (info.draggingPasteboard.pasteboardItems ?? [])
+                .compactMap { $0.string(forType: .breveSidebarItem) }
+                .compactMap { SidebarItem(dragString: $0) }
+        }
+
+        /// Same store only (moving between stores is milestone 4), not onto the item's own
+        /// container (a no-op), and a folder can't go inside itself or a descendant.
+        private func isValidMove(_ item: SidebarItem, onto target: OutlineNode) -> Bool {
+            guard target.store == item.store else { return false }
+            guard let draggedNode = nodes[.item(item)] else { return false }
+            if draggedNode.parent === target { return false }
+            var ancestor: OutlineNode? = target
+            while let current = ancestor {
+                if current === draggedNode { return false }
+                ancestor = current.parent
+            }
+            return true
+        }
+
+        // MARK: Keyboard
+
+        func trashSelection() {
+            guard let item = parent?.selection else { return }
+            parent?.actions.trash([item])
+        }
+
+        func renameSelectedFolder() {
+            guard let item = parent?.selection, let folderID = item.folderID else { return }
+            beginRenaming(store: item.store, folderID: folderID)
+        }
+
+        // MARK: Inline rename
+
+        func beginRenaming(store: StoreKind, folderID: Folder.ID) {
+            guard let outline else { return }
+            guard let node = nodes[.item(SidebarItem(store: store, node: .folder(folderID)))] else {
+                pendingRename = (store, folderID)
+                return
+            }
+            pendingRename = nil
+            reveal(node, in: outline)
+            let row = outline.row(forItem: node)
+            guard
+                row >= 0,
+                let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView,
+                let textField = cell.textField
+            else { return }
+            editingNode = node
+            textField.isEditable = true
+            outline.window?.makeFirstResponder(textField)
+            textField.currentEditor()?.selectAll(nil)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            // Escape cancels the rename and restores the old name.
+            guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+            if case .folder(_, let folder) = editingNode?.kind {
+                (control as? NSTextField)?.stringValue = folder.name
+            }
+            editingNode = nil
+            outline?.window?.makeFirstResponder(outline)
+            return true
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let textField = notification.object as? NSTextField else { return }
+            textField.isEditable = false
+            if let node = editingNode, case .folder(let store, let folder) = node.kind {
+                let name = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if name.isEmpty {
+                    textField.stringValue = folder.name
+                } else if name != folder.name {
+                    parent?.actions.rename(store, folder.id, name)
+                }
+            }
+            editingNode = nil
+            if let pending = pendingSections {
+                pendingSections = nil
+                update(sections: pending)
+            }
+        }
+
+        // MARK: Context menu
+
+        func makeMenu() -> NSMenu {
+            let menu = NSMenu()
+            menu.delegate = self
+            return menu
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let outline else { return }
+            // Right-clicking a row selects it, so the menu (and New Note/Folder) act on it.
+            let clicked = outline.clickedRow >= 0 ? outline.item(atRow: outline.clickedRow) as? OutlineNode : nil
+            if let clicked, !clicked.isSection, outline.selectedRow != outline.clickedRow {
+                outline.selectRowIndexes([outline.clickedRow], byExtendingSelection: false)
+            }
+
+            menu.addItem(withTitle: String(localized: "New Note"), action: #selector(newNote), keyEquivalent: "")
+                .target = self
+            menu.addItem(withTitle: String(localized: "New Folder"), action: #selector(newFolder), keyEquivalent: "")
+                .target = self
+            guard let clicked, !clicked.isSection else { return }
+            menu.addItem(.separator())
+            if clicked.isFolder {
+                menu.addItem(withTitle: String(localized: "Rename…"), action: #selector(rename), keyEquivalent: "")
+                    .target = self
+            }
+            menu.addItem(withTitle: String(localized: "Move to Trash"), action: #selector(trash), keyEquivalent: "")
+                .target = self
+        }
+
+        @objc private func newNote() { parent?.actions.newNote() }
+        @objc private func newFolder() { parent?.actions.newFolder() }
+        @objc private func rename() { renameSelectedFolder() }
+        @objc private func trash() { trashSelection() }
+    }
+}
+
+// MARK: - Outline nodes
+
+/// A row in the outline. A class because `NSOutlineView` tracks items by object identity.
+final class OutlineNode: NSObject {
+    enum Key: Hashable {
+        case section(StoreKind)
+        case item(SidebarItem)
+    }
+
+    enum Kind {
+        case section(StoreKind)
+        case folder(StoreKind, Folder)
+        case note(StoreKind, NoteSummary)
+    }
+
+    let key: Key
+    var kind: Kind
+    var children: [OutlineNode] = []
+    weak var parent: OutlineNode?
+
+    init(key: Key, kind: Kind) {
+        self.key = key
+        self.kind = kind
+    }
+
+    var isSection: Bool { if case .section = kind { true } else { false } }
+    var isFolder: Bool { if case .folder = kind { true } else { false } }
+    var isNote: Bool { if case .note = kind { true } else { false } }
+
+    var store: StoreKind? {
+        switch kind {
+        case .section(let store), .folder(let store, _), .note(let store, _): store
+        }
+    }
+
+    /// The folder this node represents as a drop target (`nil` for a section = top level).
+    var folderID: Folder.ID? {
+        if case .folder(_, let folder) = kind { folder.id } else { nil }
+    }
+
+    var sidebarItem: SidebarItem? {
+        if case .item(let item) = key { item } else { nil }
+    }
+}
+
+/// The outline view, with Delete (trash) and Return (rename folder) keys.
+final class SidebarOutlineView: NSOutlineView {
+    var onDelete: (() -> Void)?
+    var onReturn: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 51, 117: onDelete?()  // Delete, Forward Delete
+        case 36, 76: onReturn?()  // Return, Enter
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+extension NSPasteboard.PasteboardType {
+    /// Sidebar items being dragged within Breve.
+    static let breveSidebarItem = NSPasteboard.PasteboardType("com.ytfc.breve.sidebar-item")
+}

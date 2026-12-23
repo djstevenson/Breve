@@ -11,7 +11,7 @@ import SwiftUI
 @Observable
 final class WindowModel {
     var selection: SidebarItem?
-    /// A folder waiting to be renamed via the rename sheet.
+    /// A folder to start renaming inline in the sidebar (e.g. right after New Folder).
     var renameRequest: RenameRequest?
 
     @ObservationIgnored @Dependency(\.breveDatabases) private var databases
@@ -69,11 +69,6 @@ final class WindowModel {
     }
 
     // MARK: Renaming
-
-    func beginRename(_ item: SidebarItem, currentName: String) {
-        guard let folderID = item.folderID else { return }
-        renameRequest = RenameRequest(store: item.store, folderID: folderID, name: currentName)
-    }
 
     func commitRename(_ request: RenameRequest) {
         let name = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
