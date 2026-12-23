@@ -103,7 +103,7 @@ struct SearchSidebar: View {
             if model.searchResults.isEmpty {
                 SidebarEmptyState.noResults(for: model.searchText)
             } else {
-                List(model.searchResults, selection: $model.selection) { hit in
+                List(model.searchResults, selection: $model.selectedItems) { hit in
                     SearchResultRow(hit: hit)
                         .tag(SidebarItem(store: hit.store, node: .note(hit.noteID)))
                 }

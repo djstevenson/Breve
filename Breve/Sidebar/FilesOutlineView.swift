@@ -14,6 +14,8 @@ struct FilesOutlineActions {
     var newFolder: () -> Void
     var rename: (_ store: StoreKind, _ folderID: Folder.ID, _ name: String) -> Void
     var trash: (Set<SidebarItem>) -> Void
+    /// Note › Add Tag… for the selected notes.
+    var addTag: () -> Void
     /// Moves dragged items (encoded with `SidebarItem.dragString`) into a folder or a store's
     /// top level. Returns whether anything moved.
     var move: (_ dragStrings: [String], _ folderID: Folder.ID?, _ store: StoreKind) -> Bool
@@ -23,7 +25,7 @@ struct FilesOutlineActions {
 /// standard drop-on-folder highlight), inline renaming, and keyboard handling.
 struct FilesOutlineView: NSViewRepresentable {
     var sections: [OutlineSection]
-    @Binding var selection: SidebarItem?
+    @Binding var selection: Set<SidebarItem>
     /// Set to a folder to start renaming it inline; cleared once editing begins.
     @Binding var renameRequest: WindowModel.RenameRequest?
     var actions: FilesOutlineActions
@@ -35,7 +37,7 @@ struct FilesOutlineView: NSViewRepresentable {
         outline.style = .sourceList
         outline.headerView = nil
         outline.floatsGroupRows = false
-        outline.allowsMultipleSelection = false
+        outline.allowsMultipleSelection = true
         outline.autoresizesOutlineColumn = true
         let column = NSTableColumn(identifier: .init("main"))
         outline.addTableColumn(column)
@@ -143,7 +145,7 @@ struct FilesOutlineView: NSViewRepresentable {
                 outline.expandItem(root)
             }
             restoreExpansion(of: roots, in: outline)
-            syncSelection(parent?.selection, force: true)
+            syncSelection(parent?.selection ?? [], force: true)
             if let pendingRename {
                 beginRenaming(store: pendingRename.store, folderID: pendingRename.folderID)
             }
@@ -161,22 +163,25 @@ struct FilesOutlineView: NSViewRepresentable {
 
         // MARK: Selection
 
-        func syncSelection(_ selection: SidebarItem?, force: Bool = false) {
+        /// The items whose rows are selected.
+        private func selectedItems(in outline: NSOutlineView) -> Set<SidebarItem> {
+            Set(outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? OutlineNode)?.sidebarItem })
+        }
+
+        func syncSelection(_ selection: Set<SidebarItem>, force: Bool = false) {
             guard let outline else { return }
-            let current = (outline.item(atRow: outline.selectedRow) as? OutlineNode)?.sidebarItem
-            guard force || current != selection else { return }
+            guard force || selectedItems(in: outline) != selection else { return }
             isSyncingSelection = true
             defer { isSyncingSelection = false }
 
-            guard let selection, let node = nodes[.item(selection)] else {
-                outline.deselectAll(nil)
-                return
+            let selectedNodes = selection.compactMap { nodes[.item($0)] }
+            for node in selectedNodes {
+                reveal(node, in: outline)
             }
-            reveal(node, in: outline)
-            let row = outline.row(forItem: node)
-            if row >= 0 {
-                outline.selectRowIndexes([row], byExtendingSelection: false)
-                outline.scrollRowToVisible(row)
+            let rows = IndexSet(selectedNodes.map { outline.row(forItem: $0) }.filter { $0 >= 0 })
+            outline.selectRowIndexes(rows, byExtendingSelection: false)
+            if let first = rows.first {
+                outline.scrollRowToVisible(first)
             }
         }
 
@@ -196,9 +201,9 @@ struct FilesOutlineView: NSViewRepresentable {
 
         func outlineViewSelectionDidChange(_ notification: Notification) {
             guard !isSyncingSelection, let outline else { return }
-            let item = (outline.item(atRow: outline.selectedRow) as? OutlineNode)?.sidebarItem
-            if parent?.selection != item {
-                parent?.selection = item
+            let items = selectedItems(in: outline)
+            if parent?.selection != items {
+                parent?.selection = items
             }
         }
 
@@ -376,13 +381,21 @@ struct FilesOutlineView: NSViewRepresentable {
         // MARK: Keyboard
 
         func trashSelection() {
-            guard let item = parent?.selection else { return }
-            parent?.actions.trash([item])
+            guard let items = parent?.selection, !items.isEmpty else { return }
+            parent?.actions.trash(items)
+        }
+
+        /// The selected folder, when it's the only thing selected.
+        private var singleSelectedFolder: (store: StoreKind, id: Folder.ID)? {
+            guard let items = parent?.selection, items.count == 1, let item = items.first,
+                let folderID = item.folderID
+            else { return nil }
+            return (item.store, folderID)
         }
 
         func renameSelectedFolder() {
-            guard let item = parent?.selection, let folderID = item.folderID else { return }
-            beginRenaming(store: item.store, folderID: folderID)
+            guard let folder = singleSelectedFolder else { return }
+            beginRenaming(store: folder.store, folderID: folder.id)
         }
 
         // MARK: Inline rename
@@ -447,9 +460,11 @@ struct FilesOutlineView: NSViewRepresentable {
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let outline else { return }
-            // Right-clicking a row selects it, so the menu (and New Note/Folder) act on it.
+            // Right-clicking a row outside the selection selects just that row, so the menu
+            // (and New Note/Folder) act on it. Right-clicking within a multiple selection keeps
+            // it, so Add Tag… and Move to Trash act on every selected item.
             let clicked = outline.clickedRow >= 0 ? outline.item(atRow: outline.clickedRow) as? OutlineNode : nil
-            if let clicked, !clicked.isSection, outline.selectedRow != outline.clickedRow {
+            if let clicked, !clicked.isSection, !outline.selectedRowIndexes.contains(outline.clickedRow) {
                 outline.selectRowIndexes([outline.clickedRow], byExtendingSelection: false)
             }
 
@@ -459,8 +474,12 @@ struct FilesOutlineView: NSViewRepresentable {
                 .target = self
             guard let clicked, !clicked.isSection else { return }
             menu.addItem(.separator())
-            if clicked.isFolder {
+            if singleSelectedFolder != nil {
                 menu.addItem(withTitle: String(localized: "Rename…"), action: #selector(rename), keyEquivalent: "")
+                    .target = self
+            }
+            if parent?.selection.contains(where: { $0.noteID != nil }) == true {
+                menu.addItem(withTitle: String(localized: "Add Tag…"), action: #selector(addTag), keyEquivalent: "")
                     .target = self
             }
             menu.addItem(withTitle: String(localized: "Move to Trash"), action: #selector(trash), keyEquivalent: "")
@@ -471,6 +490,7 @@ struct FilesOutlineView: NSViewRepresentable {
         @objc private func newFolder() { parent?.actions.newFolder() }
         @objc private func rename() { renameSelectedFolder() }
         @objc private func trash() { trashSelection() }
+        @objc private func addTag() { parent?.actions.addTag() }
     }
 }
 

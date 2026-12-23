@@ -86,7 +86,7 @@ struct InspectorCommands: Commands {
         CommandMenu("Note") {
             Button("Add Tag…") { model?.requestAddTag() }
                 .keyboardShortcut("t", modifiers: [.command, .control])
-                .disabled(model?.selection?.noteID == nil)
+                .disabled(model?.selectedNotes.isEmpty ?? true)
         }
     }
 }
