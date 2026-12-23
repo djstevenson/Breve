@@ -13,9 +13,14 @@ struct ContentView: View {
             Sidebar(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
-            NotePane(selection: model.selection, mode: editorMode, reveal: model.revealRequest)
+            NotePane(
+                selection: model.selection,
+                selectedCount: model.selectedItems.count,
+                mode: editorMode,
+                reveal: model.revealRequest
+            )
                 .inspector(isPresented: $showInspector) {
-                    NoteInspector(note: model.selection?.noteRef, tagFocusRequest: model.tagFocusRequest)
+                    NoteInspector(notes: model.selectedNotes, tagFocusRequest: model.tagFocusRequest)
                         .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
                         .toolbar {
                             ToolbarItem {

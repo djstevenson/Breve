@@ -4,6 +4,9 @@ import SwiftUI
 /// The detail column: the selected note in the editor, or a placeholder.
 struct NotePane: View {
     let selection: SidebarItem?
+    /// How many sidebar items are selected; with more than one, the pane says so instead of
+    /// showing an editor.
+    var selectedCount = 0
     var mode: EditorMode = .edit
     /// A search match to select in the editor.
     var reveal: EditorReveal?
@@ -16,6 +19,12 @@ struct NotePane: View {
                     MarkdownEditorView(model: editor, mode: mode)
                     Divider()
                     EditorStatusBar(stats: editor.stats)
+                }
+            } else if selectedCount > 1 {
+                ContentUnavailableView {
+                    Label("^[\(selectedCount) Item](inflect: true) Selected", systemImage: "doc.on.doc")
+                } description: {
+                    Text("Add or remove tags for all of them in the inspector (⌥⌘0).")
                 }
             } else {
                 ContentUnavailableView("No Note Selected", systemImage: "doc.text")

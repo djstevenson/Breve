@@ -10,7 +10,19 @@ import SwiftUI
 /// note-list column) without moving logic around.
 @Observable
 final class WindowModel {
-    var selection: SidebarItem?
+    /// Everything selected in the sidebar (⌘-click and ⇧-click select several items).
+    var selectedItems: Set<SidebarItem> = []
+
+    /// The selected item when exactly one is selected. Setting it replaces the selection.
+    var selection: SidebarItem? {
+        get { selectedItems.count == 1 ? selectedItems.first : nil }
+        set { selectedItems = newValue.map { [$0] } ?? [] }
+    }
+
+    /// The selected notes (folders in the selection are ignored).
+    var selectedNotes: Set<NoteRef> {
+        Set(selectedItems.compactMap(\.noteRef))
+    }
     /// A folder to start renaming inline in the sidebar (e.g. right after New Folder).
     var renameRequest: RenameRequest?
 
@@ -171,7 +183,7 @@ final class WindowModel {
     }
 
     /// Where new items go: inside the selected folder, in the selected note's folder,
-    /// or at the top level of iCloud when nothing is selected.
+    /// or at the top level of iCloud when nothing (or several items) is selected.
     private func insertionPoint() -> (StoreKind, Folder.ID?) {
         guard let selection else { return (.iCloud, nil) }
         switch selection.node {
@@ -213,9 +225,7 @@ final class WindowModel {
                 }
             }
         }
-        if let selection, items.contains(selection) {
-            self.selection = nil
-        }
+        selectedItems.subtract(items)
     }
 
     // MARK: Moving

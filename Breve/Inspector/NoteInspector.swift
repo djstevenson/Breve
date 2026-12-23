@@ -2,17 +2,21 @@ import BreveCore
 import SQLiteData
 import SwiftUI
 
-/// The inspector on the right: the selected note's tags and where it lives.
+/// The inspector on the right: the selected note's tags and where it lives, or the tags of
+/// several selected notes.
 struct NoteInspector: View {
-    let note: NoteRef?
+    let notes: Set<NoteRef>
     /// Changes when the tag field should take focus (Note › Add Tag…).
     var tagFocusRequest: Int
 
     var body: some View {
-        if let note {
+        if notes.count == 1, let note = notes.first {
             NoteInspectorContent(note: note, tagFocusRequest: tagFocusRequest)
                 // Rebuild the observed queries for each note.
                 .id(note)
+        } else if notes.count > 1 {
+            MultipleNotesInspectorContent(notes: notes, tagFocusRequest: tagFocusRequest)
+                .id(notes)
         } else {
             ContentUnavailableView("No Note Selected", systemImage: "doc.text")
         }
@@ -76,20 +80,10 @@ private struct NoteInspectorContent: View {
     }
 
     /// The note's tags, one per name (ignoring case), sorted.
-    private var noteTags: [String] {
-        var seen: Set<String> = []
-        return tags
-            .filter { seen.insert($0.lowercased()).inserted }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
+    private var noteTags: [String] { uniqueTagNames(tags) }
 
     /// Tag names from both stores, for autocomplete.
-    private var allTagNames: [String] {
-        var seen: Set<String> = []
-        return (syncedTagNames + localTagNames)
-            .filter { seen.insert($0.lowercased()).inserted }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
+    private var allTagNames: [String] { uniqueTagNames(syncedTagNames + localTagNames) }
 
     /// "iCloud › Recipes › Baking".
     private func location(of row: Note) -> String {
@@ -111,9 +105,131 @@ private struct NoteInspectorContent: View {
     }
 }
 
+/// The tags of several selected notes. Tags every note has are tokens, so adding or removing
+/// a token changes all of them; tags only some have are listed with buttons to add them to the
+/// rest or remove them from all.
+private struct MultipleNotesInspectorContent: View {
+    let notes: Set<NoteRef>
+    var tagFocusRequest: Int
+
+    @FetchAll private var syncedUses: [TagUse]
+    @FetchAll private var localUses: [TagUse]
+    @FetchAll private var syncedTagNames: [String]
+    @FetchAll private var localTagNames: [String]
+    @Dependency(\.breveDatabases) private var databases
+
+    init(notes: Set<NoteRef>, tagFocusRequest: Int) {
+        @Dependency(\.breveDatabases) var databases
+        self.notes = notes
+        self.tagFocusRequest = tagFocusRequest
+        let syncedIDs = notes.filter { $0.store == .iCloud }.map(\.id)
+        let localIDs = notes.filter { $0.store == .local }.map(\.id)
+        _syncedUses = FetchAll(
+            TagUse.untrashed.where { _, _, note in note.id.in(syncedIDs) },
+            database: databases.synced
+        )
+        _localUses = FetchAll(
+            TagUse.untrashed.where { _, _, note in note.id.in(localIDs) },
+            database: databases.local
+        )
+        _syncedTagNames = FetchAll(Tag.select(\.name), database: databases.synced)
+        _localTagNames = FetchAll(Tag.select(\.name), database: databases.local)
+    }
+
+    var body: some View {
+        let tags = selectionTags
+        let common = tags.filter { $0.notes.count >= notes.count }
+        let partial = tags.filter { $0.notes.count < notes.count }
+        Form {
+            Section("Tags on All Notes") {
+                TagTokenField(
+                    tags: common.map(\.name),
+                    suggestions: uniqueTagNames(syncedTagNames + localTagNames),
+                    focusRequest: tagFocusRequest,
+                    onAdd: { name in apply { id, db in try Note.addTag(named: name, to: id, db: db) } },
+                    onRemove: { name in apply { id, db in try Note.removeTag(named: name, from: id, db: db) } }
+                )
+                Text("Tags you add here go on all \(notes.count) notes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !partial.isEmpty {
+                Section("Tags on Some Notes") {
+                    ForEach(partial) { tag in
+                        PartialTagRow(
+                            tag: tag,
+                            total: notes.count,
+                            addToAll: { apply { id, db in try Note.addTag(named: tag.name, to: id, db: db) } },
+                            removeFromAll: { apply { id, db in try Note.removeTag(named: tag.name, from: id, db: db) } }
+                        )
+                    }
+                }
+            }
+            Section("Info") {
+                LabeledContent("Selected") {
+                    Text("^[\(notes.count) note](inflect: true)")
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    /// The selected notes' tags, merged by name across stores, each with the notes that have it.
+    private var selectionTags: [MergedTag] {
+        Tags.merge(names: [], uses: syncedUses.map { (.iCloud, $0) } + localUses.map { (.local, $0) })
+    }
+
+    /// Runs `change` for every selected note, in one write per store.
+    private func apply(_ change: @escaping @Sendable (Note.ID, Database) throws -> Void) {
+        withErrorReporting {
+            for store in StoreKind.allCases {
+                let ids = notes.filter { $0.store == store }.map(\.id)
+                guard !ids.isEmpty else { continue }
+                try databases[store].write { db in
+                    for id in ids { try change(id, db) }
+                }
+            }
+        }
+    }
+}
+
+/// A tag only some of the selected notes have: "travel  2 of 5  ⊕ ⊖".
+private struct PartialTagRow: View {
+    let tag: MergedTag
+    let total: Int
+    var addToAll: () -> Void
+    var removeFromAll: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(tag.name)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text("\(tag.notes.count) of \(total)")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Button("Add to All Notes", systemImage: "plus.circle", action: addToAll)
+                .help("Add “\(tag.name)” to all selected notes")
+            Button("Remove from All Notes", systemImage: "minus.circle", action: removeFromAll)
+                .help("Remove “\(tag.name)” from all selected notes")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+    }
+}
+
+/// Names without case-insensitive duplicates, sorted.
+private func uniqueTagNames(_ names: [String]) -> [String] {
+    var seen: Set<String> = []
+    return names
+        .filter { seen.insert($0.lowercased()).inserted }
+        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+}
+
 #Preview(traits: .dependencies { try $0.bootstrapDatabase() }) {
     @Previewable @State var note: NoteRef?
-    NoteInspector(note: note, tagFocusRequest: 0)
+    NoteInspector(notes: note.map { [$0] } ?? [], tagFocusRequest: 0)
         .frame(width: 280, height: 400)
         .task {
             @Dependency(\.breveDatabases) var databases

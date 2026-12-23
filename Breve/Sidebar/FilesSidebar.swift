@@ -29,7 +29,7 @@ struct FilesSidebar: View {
                 OutlineSection(store: .iCloud, tree: buildTree(folders: syncedFolders, notes: syncedNotes)),
                 OutlineSection(store: .local, tree: buildTree(folders: localFolders, notes: localNotes)),
             ],
-            selection: $model.selection,
+            selection: $model.selectedItems,
             renameRequest: $model.renameRequest,
             actions: FilesOutlineActions(
                 newNote: { model.newNote() },
@@ -38,6 +38,7 @@ struct FilesSidebar: View {
                     model.commitRename(.init(store: store, folderID: folderID, name: name))
                 },
                 trash: { model.trash($0) },
+                addTag: { model.requestAddTag() },
                 move: { model.move($0, to: $1, in: $2) }
             )
         )
