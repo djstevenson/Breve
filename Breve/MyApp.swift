@@ -37,6 +37,10 @@ struct BreveCommands: Commands {
             Button("New Window") { openWindow(id: "main") }
                 .keyboardShortcut("n", modifiers: [.command, .option])
         }
+        CommandGroup(replacing: .importExport) {
+            Button("Import from Apple Notes…") { model?.showImportFromNotes() }
+                .disabled(model == nil)
+        }
         CommandGroup(after: .textEditing) {
             Button("Find in Notes…") { model?.showSearch() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])

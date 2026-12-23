@@ -27,6 +27,11 @@ struct ContentView: View {
                     }
                 }
         }
+        .sheet(isPresented: $model.isImportingFromNotes) {
+            AppleNotesImportView { folderID, store in
+                model.showImported(folderID: folderID, in: store)
+            }
+        }
         .focusedSceneValue(\.windowModel, model)
         .focusedSceneValue(\.editorMode, $editorMode)
     }

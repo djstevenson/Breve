@@ -24,7 +24,8 @@ import taskLists from "markdown-it-task-lists";
 
 // Preview renderer. `html: false` escapes raw HTML in notes, so nothing in a note can
 // run script or inject markup; markdown-it also refuses javascript: and similar links.
-const md = new MarkdownIt({ html: false, linkify: true, typographer: false })
+// breaks: a single newline is a line break, as in Apple Notes and Obsidian.
+const md = new MarkdownIt({ html: false, linkify: true, typographer: false, breaks: true })
   .use(taskLists, { enabled: false });
 
 function post(message) {

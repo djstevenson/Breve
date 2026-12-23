@@ -28,6 +28,8 @@ final class WindowModel {
     private(set) var searchError: String?
     /// A match to select in the editor, set when a search result line is chosen.
     private(set) var revealRequest: EditorReveal?
+    /// Shows the Import from Apple Notes sheet.
+    var isImportingFromNotes = false
     /// Incremented to ask the search field to take keyboard focus (Find in Notes, ⇧⌘F).
     private(set) var searchFocusRequest = 0
 
@@ -118,6 +120,18 @@ final class WindowModel {
                 columns: line.firstMatch
             )
         }
+    }
+
+    // MARK: Importing
+
+    func showImportFromNotes() {
+        isImportingFromNotes = true
+    }
+
+    /// Shows a newly imported folder in the Files tree.
+    func showImported(folderID: Folder.ID, in store: StoreKind) {
+        sidebarMode = .files
+        selection = SidebarItem(store: store, node: .folder(folderID))
     }
 
     // MARK: Creating
