@@ -11,7 +11,17 @@ import SwiftUI
 @Observable
 final class WindowModel {
     /// Everything selected in the sidebar (⌘-click and ⇧-click select several items).
-    var selectedItems: Set<SidebarItem> = []
+    var selectedItems: Set<SidebarItem> = [] {
+        didSet {
+            // Leave an old version when moving to another note.
+            if selectedItems != oldValue { viewedRevision = nil }
+        }
+    }
+
+    /// A revision of the selected note showing read-only in place of the editor.
+    var viewedRevision: RevisionSummary?
+    /// Whether the viewed revision highlights how it differs from the current text.
+    var showRevisionChanges = true
 
     /// The selected item when exactly one is selected. Setting it replaces the selection.
     var selection: SidebarItem? {
@@ -300,6 +310,8 @@ final class WindowModel {
 // MARK: - Focused value
 
 extension FocusedValues {
+    /// The key window's editor, for Note › Save Version.
+    @Entry var noteEditor: NoteEditorModel?
     /// Whether the key window's inspector is showing, for the View menu.
     @Entry var inspectorVisible: Binding<Bool>?
     /// The key window's model, so menu commands act on the frontmost window.

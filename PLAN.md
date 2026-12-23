@@ -54,7 +54,9 @@
 - **Tags** are metadata only. Text like `#word` in the body isn't parsed as a tag.
 - **Revisions** are insert-only and synced. A new revision is saved per
   editing session (about 30 seconds idle, or when switching notes), not per
-  keystroke. Pruning comes later because revisions use iCloud storage.
+  keystroke, or on demand with Note › Save Version (⌘S). Restoring first
+  records the current text, then records the restored text, so a restore can
+  be undone. Pruning comes later because revisions use iCloud storage.
 - **Attachments** are stored in their own table so note rows stay small. The
   Markdown refers to them as `![](breve-attachment://<uuid>)`. The WKWebView
   serves them through a `WKURLSchemeHandler`. SQLiteData syncs `Data`
@@ -80,6 +82,10 @@
   pasteboard. Pasting tab-separated text (from Numbers or Excel) creates a
   Markdown table.
 - Images: drag and drop or paste creates an attachment row and inserts a link
+- Revisions: `breve.showRevision` shows an old version read-only. With Show
+  Changes, `@codemirror/merge`'s unified view shows the current text with
+  changes since that version (red removed, green added, old → new); the
+  preview always renders the old version.
 
 ## Search
 
@@ -129,8 +135,10 @@ sidebar and the note pane.
 - **Note pane:** CodeMirror editor with an Edit / Split / Preview switch, and
   a small status bar (word count, cursor position, later the sync state)
 - **Inspector** (`.inspector`, hideable, ⌥⌘0, on the right): tags as an
-  `NSTokenField` with autocomplete, location, dates; later sync status and
-  revision history with restore. With several notes selected it shows the
+  `NSTokenField` with autocomplete, location, dates, and History (newest
+  50, then Show All). Clicking a version shows it in the note pane under a
+  banner with Show Changes, Copy Text, Restore as New Note, Restore and
+  Done (Esc). Later: sync status. With several notes selected it shows the
   tags they all share (adding or removing a token applies to all) and the
   tags only some have, with buttons to add to all or remove from all.
 - **Quick Open (⌘P)** to jump to a note by fuzzy title, and a **command
@@ -146,9 +154,9 @@ sidebar and the note pane.
    the CodeMirror bridge, autosave, Edit/Split/Preview, sidebar Search mode
 2b. **Search and import** (done): exact and regex search, Import from Apple
    Notes
-3. **Organization:** tags (inspector, Tags mode) and multi-select (done);
-   next: revision history in the inspector, then Quick Open. The command
-   palette is deferred until after sync.
+3. **Organization:** tags (inspector, Tags mode), multi-select and
+   revision history (done); next: Quick Open. The command palette is
+   deferred until after sync.
 4. **Sync:** iCloud through SyncEngine, moving between roots, attachments
    synced as assets
 5. **Rich content:** attachments and images in the editor, table

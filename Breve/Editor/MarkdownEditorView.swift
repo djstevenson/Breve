@@ -72,6 +72,20 @@ struct MarkdownEditorView: NSViewRepresentable {
             }
         }
 
+        func showRevision(key: String, text: String, current: String, showChanges: Bool) {
+            // Once the page is ready, the model sends whatever it's showing again.
+            pendingLoad = nil
+            guard isReady, let webView else { return }
+            webView.callAsyncJavaScript(
+                "breve.showRevision(noteID, text, current, showChanges)",
+                arguments: ["noteID": key, "text": text, "current": current, "showChanges": showChanges],
+                in: nil,
+                in: .page
+            ) { result in
+                if case .failure(let error) = result { reportIssue(error) }
+            }
+        }
+
         func reveal(key: String, line: Int, columns: Range<Int>) {
             guard isReady, let webView else { return }
             webView.callAsyncJavaScript(

@@ -10,12 +10,61 @@ struct NotePane: View {
     var mode: EditorMode = .edit
     /// A search match to select in the editor.
     var reveal: EditorReveal?
+    /// A revision to show read-only instead of the editor, chosen in the inspector.
+    @Binding var viewedRevision: RevisionSummary?
+    @Binding var showRevisionChanges: Bool
+    /// Selects a note (one made by Restore as New Note).
+    var openNote: (NoteRef) -> Void = { _ in }
     @State private var editor = NoteEditorModel()
+
+    init(
+        selection: SidebarItem?,
+        selectedCount: Int = 0,
+        mode: EditorMode = .edit,
+        reveal: EditorReveal? = nil,
+        viewedRevision: Binding<RevisionSummary?> = .constant(nil),
+        showRevisionChanges: Binding<Bool> = .constant(true),
+        openNote: @escaping (NoteRef) -> Void = { _ in }
+    ) {
+        self.selection = selection
+        self.selectedCount = selectedCount
+        self.mode = mode
+        self.reveal = reveal
+        _viewedRevision = viewedRevision
+        _showRevisionChanges = showRevisionChanges
+        self.openNote = openNote
+    }
+
+    /// The viewed revision, if it belongs to the note being shown.
+    private var revision: RevisionSummary? {
+        guard let viewedRevision, viewedRevision.noteID == selection?.noteID else { return nil }
+        return viewedRevision
+    }
+
+    /// What the editor should show: the revision (and whether to highlight changes), or nil.
+    private struct RevisionRequest: Equatable {
+        var id: NoteRevision.ID?
+        var showChanges: Bool
+    }
 
     var body: some View {
         Group {
             if selection?.noteRef != nil {
                 VStack(spacing: 0) {
+                    if let revision {
+                        RevisionBanner(
+                            revision: revision,
+                            showChanges: $showRevisionChanges,
+                            copy: copyRevision,
+                            restoreAsNewNote: restoreAsNewNote,
+                            restore: {
+                                editor.restoreShownRevision()
+                                viewedRevision = nil
+                            },
+                            done: { viewedRevision = nil }
+                        )
+                        Divider()
+                    }
                     MarkdownEditorView(model: editor, mode: mode)
                     Divider()
                     EditorStatusBar(stats: editor.stats)
@@ -36,8 +85,76 @@ struct NotePane: View {
         .onChange(of: reveal) { _, reveal in
             if let reveal { editor.reveal(reveal) }
         }
+        // After the note is opened, so the revision belongs to the note being shown.
+        .onChange(of: RevisionRequest(id: revision?.id, showChanges: showRevisionChanges), initial: true) { _, request in
+            editor.showRevision(request.id, showChanges: request.showChanges)
+        }
+        .focusedSceneValue(\.noteEditor, editor)
         // The window is closing: save and revision whatever was being edited.
         .onDisappear { editor.finishEditing() }
+    }
+}
+
+extension NotePane {
+    private func copyRevision() {
+        guard let text = editor.shownRevision?.text else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func restoreAsNewNote() {
+        guard let created = editor.createNoteFromShownRevision() else { return }
+        openNote(created)
+    }
+}
+
+/// Above the editor while an old version is showing: when it's from, and what to do with it.
+private struct RevisionBanner: View {
+    let revision: RevisionSummary
+    @Binding var showChanges: Bool
+    var copy: () -> Void
+    var restoreAsNewNote: () -> Void
+    var restore: () -> Void
+    var done: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Version from \(revision.createdAt, format: .dateTime.day().month().year().hour().minute())")
+                    .fontWeight(.medium)
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            Toggle("Show Changes", isOn: $showChanges)
+                .toggleStyle(.checkbox)
+            Menu("More") {
+                Button("Copy Text", action: copy)
+                Button("Restore as New Note", action: restoreAsNewNote)
+            }
+            .menuStyle(.button)
+            .fixedSize()
+            Button("Restore", action: restore)
+            Button("Done", action: done)
+                .keyboardShortcut(.cancelAction)
+                .buttonStyle(.borderedProminent)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private var caption: String {
+        var parts: [String] = []
+        if !revision.deviceName.isEmpty { parts.append(String(localized: "Saved on \(revision.deviceName)")) }
+        parts.append(String(localized: "Read-only"))
+        if showChanges { parts.append(String(localized: "Red: removed since this version · Green: added since")) }
+        return parts.joined(separator: " · ")
     }
 }
 
