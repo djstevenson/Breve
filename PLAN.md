@@ -40,9 +40,10 @@
 | `noteTags` | id, noteID, tagID |
 | `attachments` | id, noteID, filename, uti, data (BLOB), createdAt |
 | `noteTexts` | FTS5 (noteID UNINDEXED, title, body; unicode61, remove_diacritics), kept current by temporary triggers, never synced |
-| (milestone 3) | FTS5 (trigram) for exact substring search, kept current by triggers, never synced |
+| `noteTrigrams` | FTS5 (noteID UNINDEXED, body; trigram, case-insensitive) for exact substring search, kept current by temporary triggers, never synced |
 
-- **Titles** come from the first non-blank line, minus any heading marker.
+- **Titles** come from the first non-blank line, minus any heading marker,
+  emphasis wrapping the whole line (`**Title**`) and backslash escapes.
   `notes.title` is a cache that BreveCore rewrites on every save (so the
   tree doesn't load bodies); it's never edited directly.
 - **Sorting:** folders by name, then notes by title (Finder-style ordering).
@@ -72,7 +73,8 @@
   (`load`, `changed`, `selection`, `command`). Saves are debounced on the
   Swift side.
 - Preview: rendered with markdown-it (GFM tables, task-list plugin, raw
-  HTML disabled) in the same WKWebView; a side-by-side pane first; Obsidian-style inline preview using
+  HTML disabled, single newlines kept as line breaks) in the same WKWebView;
+  a side-by-side pane first; Obsidian-style inline preview using
   CM6 decorations maybe later
 - Tables: copying puts Markdown, tab-separated text and HTML on the
   pasteboard. Pasting tab-separated text (from Numbers or Excel) creates a
@@ -83,11 +85,31 @@
 
 | Mode | How |
 | --- | --- |
-| Plain text | FTS5 unicode61, prefix matching, bm25 ranking |
-| Exact substring | FTS5 trigram for queries of 3+ characters; full scan for shorter ones |
-| Regex | Full scan with `NSRegularExpression`, off the main thread, cancellable |
+| Words | FTS5 unicode61, prefix matching, bm25 ranking; one snippet per note |
+| Exact | FTS5 trigram for queries of 3+ characters; full scan for shorter ones; every matching line |
+| Regex | Full scan with `NSRegularExpression` (`^`/`$` per line), off the main thread, cancellable; every matching line |
 
-Searches query both databases and merge the results.
+Exact and Regex have a Match Case toggle, sort notes newest first, and list
+up to 50 matching lines per note. Choosing a line opens the note and selects
+the match in the editor. Searches query both databases and merge the results.
+
+## Import from Apple Notes
+- File › Import from Apple Notes…: choose Notes folders and a destination
+  (iCloud or On This Mac); everything goes into a new top-level "Apple Notes"
+  folder, keeping the folder hierarchy and each note's dates, with an initial
+  revision. Nothing is written until every note is read and converted.
+- The sandbox blocks Apple Events to Notes (its only scripting access group
+  is for opening links), so a small AppleScript does the reading. The user
+  saves it once, through a Save panel, into
+  `~/Library/Application Scripts/com.ytfc.Breve`; Breve runs it with
+  `NSUserAppleScriptTask`.
+- Notes HTML (one `<div>` per line, nested `<ul>` inside `<ul>`, tables
+  without header rows) is converted by our own converter
+  (`EditorWeb/src/import.js`) in a hidden WKWebView. Tables become GFM
+  tables with the first row as header. Images and other attachments are
+  removed and listed in the summary. Locked notes are skipped. Inline
+  `#tags` stay as text; no Breve tags are created.
+- Obsidian import was dropped: nothing important lives only there.
 
 ## UI
 Single window by default, with two columns (`NavigationSplitView`): a
@@ -109,12 +131,14 @@ sidebar and the note pane.
   layout (separate note list) can be added later without a rewrite
 
 ## Milestones
-1. **Core:** the BreveCore package, schema and migrations for both
+1. **Core** (done): the BreveCore package, schema and migrations for both
    databases, folder and note operations, FTS5 plain search, tests
-2. **Mac UI:** two-column `NavigationSplitView` with the Files tree, the
-   CodeMirror bridge, autosave, Edit/Split/Preview, sidebar Search mode
+2. **Mac UI** (done): two-column `NavigationSplitView` with the Files tree,
+   the CodeMirror bridge, autosave, Edit/Split/Preview, sidebar Search mode
+2b. **Search and import** (done): exact and regex search, Import from Apple
+   Notes
 3. **Organization:** tags (Tags mode + inspector), revision history in the
-   inspector, exact and regex search, Quick Open, command palette
+   inspector, Quick Open, command palette
 4. **Sync:** iCloud through SyncEngine, moving between roots, attachments
    synced as assets
 5. **Rich content:** attachments and images in the editor, table

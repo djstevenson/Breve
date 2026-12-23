@@ -18,6 +18,13 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Editor: CodeMirror 6 in a WKWebView
 - Search: FTS5 (unicode61 for words, trigram for exact substrings),
   plus a full scan for regexes. FTS tables are never synced.
+  Sidebar modes: Words | Exact | Regex, with Match Case.
+- Preview treats a single newline as a line break (markdown-it breaks: true)
+- Import from Apple Notes: a user-installed AppleScript in
+  ~/Library/Application Scripts/com.ytfc.Breve, run with
+  NSUserAppleScriptTask (the sandbox blocks Apple Events to Notes).
+  HTML → Markdown by our own converter (EditorWeb/src/import.js).
+  Obsidian import is dropped for now.
 - Full plan: PLAN.md
 - Models, storage and search go in a local package, BreveCore,
   with no UI code
@@ -25,4 +32,7 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 ## Working rules
 - Build and run tests after each change
 - Ask before adding dependencies
-- Current milestone: folders, notes, editor, plain search. No sync yet.
+- Tests: `swift test --package-path BreveCore` (Xcode's ⌘U doesn't run
+  local package tests)
+- Done: core, Mac UI, exact/regex search, Apple Notes import.
+  Next milestone not chosen yet. No sync yet.
