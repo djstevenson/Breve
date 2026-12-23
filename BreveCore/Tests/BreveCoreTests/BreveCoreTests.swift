@@ -579,3 +579,78 @@ extension TreeNode {
     #expect(Set(merged[1].notes.map(\.store)) == [.iCloud, .local])
   }
 }
+
+@Suite struct RevisionHistoryTests {
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+  @Test func historyIsNewestFirst() throws {
+    let database = try makeDatabase()
+    let history = try database.write { db in
+      let note = try Note.create(in: nil, body: "one", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", now: start, db: db)
+      try Note.updateBody(note.id, to: "two", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "B", now: start + 60, db: db)
+      return try RevisionSummary.history(of: note.id).fetchAll(db)
+    }
+    #expect(history.map(\.deviceName) == ["B", "A"])
+  }
+
+  @Test func restoreRecordsCurrentThenRestoredText() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# Old", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", now: start, db: db)
+      let old = try RevisionSummary.history(of: note.id).fetchAll(db)[0]
+      try Note.updateBody(note.id, to: "# New", db: db)
+
+      #expect(try Note.restore(toRevision: old.id, deviceName: "B", now: start + 60, db: db))
+      let restored = try #require(try Note.find(note.id).fetchOne(db))
+      #expect(restored.body == "# Old")
+      #expect(restored.title == "Old")
+      let bodies = try NoteRevision
+        .where { $0.noteID.eq(note.id) }
+        .order { $0.createdAt.desc() }
+        .select(\.body)
+        .fetchAll(db)
+      #expect(bodies == ["# Old", "# New", "# Old"])
+    }
+  }
+
+  @Test func restoreIsANoOpWhenTextMatches() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "same", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", now: start, db: db)
+      let revision = try RevisionSummary.history(of: note.id).fetchAll(db)[0]
+      #expect(try !Note.restore(toRevision: revision.id, deviceName: "A", db: db))
+      #expect(try NoteRevision.all.fetchCount(db) == 1)
+    }
+  }
+
+  @Test func createFromRevisionUsesSameFolder() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let folder = try Folder.create(named: "Work", in: nil, db: db)
+      let note = try Note.create(in: folder.id, body: "draft", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", now: start, db: db)
+      try Note.updateBody(note.id, to: "final", db: db)
+      let revision = try RevisionSummary.history(of: note.id).fetchAll(db)[0]
+
+      let copy = try #require(try Note.createFromRevision(revision.id, deviceName: "A", db: db))
+      #expect(copy.folderID == folder.id)
+      #expect(copy.body == "draft")
+      #expect(try RevisionSummary.history(of: copy.id).fetchAll(db).count == 1)
+      #expect(try Note.find(note.id).select(\.body).fetchOne(db) == "final")
+    }
+  }
+
+  @Test func trashedNotesKeepRevisions() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "x", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
+      try Note.trash(note.id, db: db)
+      #expect(try RevisionSummary.history(of: note.id).fetchAll(db).count == 1)
+    }
+  }
+}
