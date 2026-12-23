@@ -1,13 +1,271 @@
-import SQLiteData
+import Foundation
 import Testing
 
 @testable import BreveCore
 
-/// Smoke test: confirms the SQLiteData dependency resolves, links, and can open a database.
-@Test func sqliteDataOpensInMemoryDatabase() throws {
-  let database = try DatabaseQueue()
-  let version = try database.read { db in
-    try String.fetchOne(db, sql: "SELECT sqlite_version()")
+/// A fresh, migrated in-memory database with triggers installed.
+func makeDatabase() throws -> any DatabaseWriter {
+  try openBreveDatabase(at: nil)
+}
+
+@Suite struct DatabaseSetupTests {
+  @Test func migrationsCreateAllTables() throws {
+    let database = try makeDatabase()
+    let tables = try database.read { db in
+      try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    for table in ["folders", "notes", "noteRevisions", "tags", "noteTags", "attachments", "noteTexts"] {
+      #expect(tables.contains(table), "missing table \(table)")
+    }
   }
-  #expect(version != nil)
+
+  @Test func migratingTwiceIsHarmless() throws {
+    let database = try makeDatabase()
+    try DatabaseMigrator.breve.migrate(database)
+  }
+
+  @Test func storesAreSeparateDatabases() throws {
+    let databases = try BreveDatabases.inMemory()
+    try databases[.iCloud].write { db in _ = try Note.create(in: nil, body: "Synced", db: db) }
+    let localCount = try databases[.local].read { db in try Note.all.fetchCount(db) }
+    #expect(localCount == 0)
+  }
+}
+
+@Suite struct NoteTitleTests {
+  @Test(arguments: [
+    ("", ""),
+    ("   \n\n  ", ""),
+    ("Hello", "Hello"),
+    ("# Heading", "Heading"),
+    ("###   Spaced heading  ", "Spaced heading"),
+    ("\n\n  First real line\nSecond", "First real line"),
+    ("#\n## \nActual title", "Actual title"),
+    ("#hashtag is not a heading", "#hashtag is not a heading"),
+    ("####### seven hashes", "####### seven hashes"),
+  ])
+  func derivesTitle(body: String, expected: String) {
+    #expect(deriveTitle(from: body) == expected)
+  }
+
+  @Test func capsLength() {
+    let title = deriveTitle(from: String(repeating: "x", count: 500))
+    #expect(title.count == maximumTitleLength)
+  }
+}
+
+@Suite struct NoteOperationsTests {
+  @Test func createAndUpdateDeriveTitle() throws {
+    let database = try makeDatabase()
+    let start = Date(timeIntervalSince1970: 1_000)
+    let later = Date(timeIntervalSince1970: 2_000)
+    let note = try database.write { db in try Note.create(in: nil, body: "# First", now: start, db: db) }
+    #expect(note.title == "First")
+
+    try database.write { db in try Note.updateBody(note.id, to: "# Second\nbody", now: later, db: db) }
+    let saved = try #require(try database.read { db in try Note.find(note.id).fetchOne(db) })
+    #expect(saved.title == "Second")
+    #expect(saved.body == "# Second\nbody")
+    #expect(saved.modifiedAt == later)
+  }
+
+  @Test func unchangedBodyDoesNotBumpModifiedAt() throws {
+    let database = try makeDatabase()
+    let start = Date(timeIntervalSince1970: 1_000)
+    let note = try database.write { db in try Note.create(in: nil, body: "Same", now: start, db: db) }
+    try database.write { db in
+      try Note.updateBody(note.id, to: "Same", now: Date(timeIntervalSince1970: 9_000), db: db)
+    }
+    let saved = try #require(try database.read { db in try Note.find(note.id).fetchOne(db) })
+    #expect(saved.modifiedAt == start)
+  }
+
+  @Test func folderCannotMoveIntoItsOwnDescendant() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let parent = try Folder.create(named: "Parent", in: nil, db: db)
+      let child = try Folder.create(named: "Child", in: parent.id, db: db)
+      let grandchild = try Folder.create(named: "Grandchild", in: child.id, db: db)
+      #expect(throws: BreveError.folderMoveWouldCreateCycle) {
+        try Folder.move(parent.id, to: grandchild.id, db: db)
+      }
+      #expect(throws: BreveError.folderMoveWouldCreateCycle) {
+        try Folder.move(parent.id, to: parent.id, db: db)
+      }
+      try Folder.move(grandchild.id, to: nil, db: db)
+    }
+  }
+
+  @Test func trashingFolderTrashesNotesInsideAndDeletesSubfolders() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let work = try Folder.create(named: "Work", in: nil, db: db)
+      let projects = try Folder.create(named: "Projects", in: work.id, db: db)
+      let keep = try Folder.create(named: "Keep", in: nil, db: db)
+      let inWork = try Note.create(in: work.id, body: "A", db: db)
+      let inProjects = try Note.create(in: projects.id, body: "B", db: db)
+      let inKeep = try Note.create(in: keep.id, body: "C", db: db)
+
+      try Folder.trash(work.id, db: db)
+
+      #expect(try Folder.all.fetchAll(db).map(\.id) == [keep.id])
+      // Notes survive (trashed, moved to top level), so they can be restored.
+      let trashed = try Note.where(\.isTrashed).fetchAll(db)
+      #expect(Set(trashed.map(\.id)) == [inWork.id, inProjects.id])
+      #expect(trashed.allSatisfy { $0.folderID == nil })
+      #expect(try Note.find(inKeep.id).fetchOne(db)?.isTrashed == false)
+    }
+  }
+}
+
+@Suite struct RevisionTests {
+  @Test func recordsOnlyWhenBodyChanged() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "v1", db: db)
+      #expect(try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "Mac", now: .init(timeIntervalSince1970: 1), db: db))
+      #expect(try !NoteRevision.recordIfChanged(noteID: note.id, deviceName: "Mac", now: .init(timeIntervalSince1970: 2), db: db))
+
+      try Note.updateBody(note.id, to: "v2", db: db)
+      #expect(try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "Mac", now: .init(timeIntervalSince1970: 3), db: db))
+
+      let bodies = try NoteRevision.order(by: \.createdAt).select(\.body).fetchAll(db)
+      #expect(bodies == ["v1", "v2"])
+    }
+  }
+
+  @Test func revisionsAreDeletedWithTheirNote() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "v1", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "Mac", db: db)
+      try Note.find(note.id).delete().execute(db)
+      #expect(try NoteRevision.all.fetchCount(db) == 0)
+    }
+  }
+}
+
+@Suite struct FolderTreeTests {
+  @Test func sortsFoldersThenNotesNaturally() {
+    let root = Folder(id: UUID(), name: "Root")
+    let folders = [
+      Folder(id: UUID(), name: "folder 10"),
+      root,
+      Folder(id: UUID(), name: "folder 2"),
+    ]
+    let notes = [
+      NoteSummary(id: UUID(), folderID: nil, title: "zebra"),
+      NoteSummary(id: UUID(), folderID: nil, title: "Apple"),
+      NoteSummary(id: UUID(), folderID: root.id, title: "inside"),
+    ]
+    let tree = buildTree(folders: folders, notes: notes)
+    #expect(tree.map(\.label) == ["folder 2", "folder 10", "Root", "Apple", "zebra"])
+    #expect(tree[2].children?.map(\.label) == ["inside"])
+    #expect(tree[0].children == [], "empty folders still have a (empty) children array")
+    #expect(tree[3].children == nil)
+  }
+
+  @Test func orphansAppearAtTopLevel() {
+    let missingParent = UUID()
+    let tree = buildTree(
+      folders: [Folder(id: UUID(), parentID: missingParent, name: "Orphan folder")],
+      notes: [NoteSummary(id: UUID(), folderID: missingParent, title: "Orphan note")]
+    )
+    #expect(tree.map(\.label) == ["Orphan folder", "Orphan note"])
+  }
+
+  @Test func cyclesDoNotRecurseForever() {
+    let a = UUID()
+    let b = UUID()
+    let tree = buildTree(
+      folders: [Folder(id: a, parentID: b, name: "A"), Folder(id: b, parentID: a, name: "B")],
+      notes: []
+    )
+    // Neither folder is reachable from the top level, so the tree is empty, but it terminates.
+    #expect(tree.isEmpty)
+  }
+
+  @Test func summariesQueryExcludesTrash() throws {
+    let database = try makeDatabase()
+    let summaries = try database.write { db in
+      try Note.create(in: nil, body: "Keep", db: db)
+      let gone = try Note.create(in: nil, body: "Gone", db: db)
+      try Note.trash(gone.id, db: db)
+      return try NoteSummary.untrashed.fetchAll(db)
+    }
+    #expect(summaries.map(\.title) == ["Keep"])
+  }
+}
+
+@Suite struct SearchTests {
+  @Test(arguments: [
+    ("", nil),
+    ("   ", nil),
+    ("mark", #""mark"*"#),
+    ("hello wor", #""hello" "wor"*"#),
+    (#"say "hi""#, #""say" """hi"""*"#),
+    ("NOT -x a:b", #""NOT" "-x" "a:b"*"#),
+  ] as [(String, String?)])
+  func buildsSafeQueries(input: String, expected: String?) {
+    #expect(Search.ftsQuery(from: input) == expected)
+  }
+
+  @Test func indexFollowsInsertUpdateAndDelete() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# Groceries\nbuy apples", db: db)
+      #expect(try Search.plain("apples", store: .iCloud, db: db).map(\.noteID) == [note.id])
+
+      try Note.updateBody(note.id, to: "# Groceries\nbuy pears", db: db)
+      #expect(try Search.plain("apples", store: .iCloud, db: db).isEmpty)
+      #expect(try Search.plain("pears", store: .iCloud, db: db).count == 1)
+
+      try Note.find(note.id).delete().execute(db)
+      #expect(try Search.plain("pears", store: .iCloud, db: db).isEmpty)
+    }
+  }
+
+  @Test func matchesPrefixesAndIgnoresDiacritics() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      try Note.create(in: nil, body: "Notes about Markdown at the café", db: db)
+      #expect(try Search.plain("mark", store: .iCloud, db: db).count == 1)
+      #expect(try Search.plain("cafe", store: .iCloud, db: db).count == 1)
+      #expect(try Search.plain("CAFÉ", store: .iCloud, db: db).count == 1)
+      #expect(try Search.plain("markdown missing", store: .iCloud, db: db).isEmpty)
+    }
+  }
+
+  @Test func excludesTrashAndHighlightsSnippets() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let trashed = try Note.create(in: nil, body: "secret plans", db: db)
+      try Note.trash(trashed.id, db: db)
+      try Note.create(in: nil, body: "Title\nthe plans are here", db: db)
+
+      let hits = try Search.plain("plans", store: .iCloud, db: db)
+      #expect(hits.count == 1)
+      #expect(hits[0].title == "Title")
+      #expect(hits[0].snippet.contains("\(Search.highlightStart)plans\(Search.highlightEnd)"))
+    }
+  }
+
+  @Test func searchesBothStores() async throws {
+    let databases = try BreveDatabases.inMemory()
+    try await databases.synced.write { db in try Note.create(in: nil, body: "shared idea", db: db) }
+    try await databases.local.write { db in try Note.create(in: nil, body: "private idea", db: db) }
+
+    let hits = try await Search.plain("idea", in: databases)
+    #expect(Set(hits.map(\.store)) == [.iCloud, .local])
+  }
+}
+
+extension TreeNode {
+  /// The folder name or note title, for readable assertions.
+  var label: String {
+    switch self {
+    case .folder(let folder, _): folder.name
+    case .note(let note): note.title
+    }
+  }
 }

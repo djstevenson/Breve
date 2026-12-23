@@ -1,0 +1,134 @@
+import Foundation
+import SQLiteData
+
+/// Which database a folder or note lives in. Sync is decided by store, never per item.
+public enum StoreKind: String, CaseIterable, Hashable, Sendable {
+  /// synced.sqlite — synced with iCloud (from milestone 4).
+  case iCloud
+  /// local.sqlite — never leaves this Mac.
+  case local
+}
+
+/// The app's two databases. They share a schema; rows never reference the other database.
+public struct BreveDatabases: Sendable {
+  public var synced: any DatabaseWriter
+  public var local: any DatabaseWriter
+
+  public init(synced: any DatabaseWriter, local: any DatabaseWriter) {
+    self.synced = synced
+    self.local = local
+  }
+
+  public subscript(store: StoreKind) -> any DatabaseWriter {
+    switch store {
+    case .iCloud: synced
+    case .local: local
+    }
+  }
+
+  /// Two migrated in-memory databases, for tests and previews.
+  public static func inMemory() throws -> BreveDatabases {
+    BreveDatabases(synced: try openBreveDatabase(at: nil), local: try openBreveDatabase(at: nil))
+  }
+}
+
+/// Opens (creating if needed) and migrates a Breve database, then installs its triggers.
+///
+/// - Parameter url: The file to open, or `nil` for an in-memory database.
+public func openBreveDatabase(at url: URL?) throws -> any DatabaseWriter {
+  var configuration = Configuration()
+  configuration.foreignKeysEnabled = true
+  let database: any DatabaseWriter =
+    if let url {
+      try SQLiteData.defaultDatabase(path: url.path(percentEncoded: false), configuration: configuration)
+    } else {
+      try DatabaseQueue(configuration: configuration)
+    }
+  try DatabaseMigrator.breve.migrate(database)
+  // Temporary triggers live on the connection that creates them. All writes go through the
+  // writer connection, so installing them once here covers every write.
+  try database.write { db in try installTriggers(db) }
+  return database
+}
+
+/// Keeps the `noteTexts` full-text index in step with `notes`.
+/// Temporary triggers aren't part of the schema, so they're never synced.
+func installTriggers(_ db: Database) throws {
+  try Note.createTemporaryTrigger(
+    after: .insert { new in
+      NoteText.insert {
+        NoteText.Columns(noteID: new.id, title: new.title, body: new.body)
+      }
+    }
+  )
+  .execute(db)
+
+  try Note.createTemporaryTrigger(
+    after: .update {
+      ($0.title, $0.body)
+    } forEachRow: { _, new in
+      NoteText
+        .where { $0.noteID.eq(new.id) }
+        .update {
+          $0.title = new.title
+          $0.body = new.body
+        }
+    }
+  )
+  .execute(db)
+
+  try Note.createTemporaryTrigger(
+    after: .delete { old in
+      NoteText
+        .where { $0.noteID.eq(old.id) }
+        .delete()
+    }
+  )
+  .execute(db)
+}
+
+// MARK: - Dependency
+
+extension DependencyValues {
+  /// Both Breve databases. Set by `bootstrapDatabase()`.
+  public var breveDatabases: BreveDatabases {
+    get { self[BreveDatabasesKey.self] }
+    set { self[BreveDatabasesKey.self] = newValue }
+  }
+
+  /// Opens both databases and installs them as dependencies.
+  ///
+  /// Live: `Application Support/Breve/{synced,local}.sqlite`. Previews and tests: in memory.
+  /// `defaultDatabase` is set to the synced database.
+  public mutating func bootstrapDatabase() throws {
+    let databases: BreveDatabases
+    if context == .live {
+      let directory = URL.applicationSupportDirectory.appending(path: "Breve", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      databases = BreveDatabases(
+        synced: try openBreveDatabase(at: directory.appending(path: "synced.sqlite")),
+        local: try openBreveDatabase(at: directory.appending(path: "local.sqlite"))
+      )
+    } else {
+      databases = try .inMemory()
+    }
+    breveDatabases = databases
+    defaultDatabase = databases.synced
+  }
+}
+
+private enum BreveDatabasesKey: DependencyKey {
+  static var liveValue: BreveDatabases {
+    reportIssue("'breveDatabases' was used before 'bootstrapDatabase()' was called.")
+    return testValue
+  }
+
+  static var testValue: BreveDatabases {
+    do {
+      return try .inMemory()
+    } catch {
+      // In-memory databases only fail to open if SQLite itself is broken.
+      fatalError("Could not open in-memory databases: \(error)")
+    }
+  }
+}

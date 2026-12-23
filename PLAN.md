@@ -33,24 +33,31 @@
 
 | Table | Columns |
 | --- | --- |
-| `folders` | id, parentID (nullable), name, position |
-| `notes` | id, folderID, body, createdAt, modifiedAt, isTrashed |
+| `folders` | id, parentID (nullable), name |
+| `notes` | id, folderID (nullable = top level), title (derived), body, createdAt, modifiedAt, isTrashed |
 | `noteRevisions` | id, noteID, body, createdAt, deviceName |
-| `tags` | id, name, color (nullable) |
+| `tags` | id, name |
 | `noteTags` | id, noteID, tagID |
 | `attachments` | id, noteID, filename, uti, data (BLOB), createdAt |
-| `notes_fts` | FTS5 (unicode61, remove_diacritics), kept current by triggers, never synced |
-| `notes_trigram` | FTS5 (trigram) for exact substring search, kept current by triggers, never synced |
+| `noteTexts` | FTS5 (noteID UNINDEXED, title, body; unicode61, remove_diacritics), kept current by temporary triggers, never synced |
+| (milestone 3) | FTS5 (trigram) for exact substring search, kept current by triggers, never synced |
 
-- **Titles** come from the first heading or line. There's no separate title field.
+- **Titles** come from the first non-blank line, minus any heading marker.
+  `notes.title` is a cache that BreveCore rewrites on every save (so the
+  tree doesn't load bodies); it's never edited directly.
+- **Sorting:** folders by name, then notes by title (Finder-style ordering).
+- **Trash:** trashing a note sets `isTrashed`. Trashing a folder trashes the
+  notes inside (moving them to the top level) and deletes the folders.
+- **FTS rows** refer to notes by `noteID`, not rowid, because `VACUUM` can
+  renumber rowids.
 - **Tags** are metadata only. Text like `#word` in the body isn't parsed as a tag.
 - **Revisions** are insert-only and synced. A new revision is saved per
   editing session (about 30 seconds idle, or when switching notes), not per
   keystroke. Pruning comes later because revisions use iCloud storage.
 - **Attachments** are stored in their own table so note rows stay small. The
   Markdown refers to them as `![](breve-attachment://<uuid>)`. The WKWebView
-  serves them through a `WKURLSchemeHandler`. Before milestone 4, check that
-  SyncEngine syncs BLOB columns as CKAssets.
+  serves them through a `WKURLSchemeHandler`. SQLiteData syncs `Data`
+  columns in their own table (confirmed in its docs).
 
 ## Editor
 - CodeMirror 6, `@codemirror/lang-markdown` with GFM, bundled with esbuild
@@ -58,7 +65,8 @@
 - Swift ↔ JS bridge over `WKScriptMessageHandler` with JSON messages
   (`load`, `changed`, `selection`, `command`). Saves are debounced on the
   Swift side.
-- Preview: a side-by-side pane first; Obsidian-style inline preview using
+- Preview: rendered with markdown-it (GFM tables, task-list plugin, raw
+  HTML disabled) in the same WKWebView; a side-by-side pane first; Obsidian-style inline preview using
   CM6 decorations maybe later
 - Tables: copying puts Markdown, tab-separated text and HTML on the
   pasteboard. Pasting tab-separated text (from Numbers or Excel) creates a
@@ -75,13 +83,32 @@
 
 Searches query both databases and merge the results.
 
+## UI
+Single window by default, with two columns (`NavigationSplitView`): a
+sidebar and the note pane.
+
+- **Sidebar modes** (a switcher at the top, like VS Code's Activity Bar):
+  - **Files:** a tree of folders *and* notes, with two top-level sections,
+    "iCloud" and "On This Mac". Notes are titled by their first heading.
+  - **Search:** results grouped by note, with matching lines shown
+  - **Tags:** each tag, with its notes beneath it
+- **Note pane:** CodeMirror editor with an Edit / Split / Preview switch, and
+  a small status bar (word count, cursor position, later the sync state)
+- **Inspector** (`.inspector`, hideable, on the right): tags, folder, dates,
+  sync status, revision history with restore
+- **Quick Open (⌘P)** to jump to a note by fuzzy title, and a **command
+  palette (⌘⇧P)**
+- **Open in New Tab/Window** using native macOS window tabs; no custom tabs
+- Keep selection and navigation state out of the views, so a three-column
+  layout (separate note list) can be added later without a rewrite
+
 ## Milestones
 1. **Core:** the BreveCore package, schema and migrations for both
    databases, folder and note operations, FTS5 plain search, tests
-2. **Mac UI:** three-column `NavigationSplitView`, the CodeMirror bridge,
-   autosave
-3. **Organization:** tags, revision history UI, exact and regex search,
-   preview pane
+2. **Mac UI:** two-column `NavigationSplitView` with the Files tree, the
+   CodeMirror bridge, autosave, Edit/Split/Preview, sidebar Search mode
+3. **Organization:** tags (Tags mode + inspector), revision history in the
+   inspector, exact and regex search, Quick Open, command palette
 4. **Sync:** iCloud through SyncEngine, moving between roots, attachments
    synced as assets
 5. **Rich content:** attachments and images in the editor, table
