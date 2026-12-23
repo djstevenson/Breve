@@ -450,3 +450,132 @@ extension TreeNode {
     #expect(hits.map(\.title) == ["Soup"])
   }
 }
+
+@Suite struct TagTests {
+  @Test(arguments: [
+    ("recipes", "recipes"),
+    ("  #Tax  ", "Tax"),
+    ("##two  words\there", "two words here"),
+    ("#", nil),
+    ("   ", nil),
+  ] as [(String, String?)])
+  func normalizesNames(input: String, expected: String?) {
+    #expect(Tag.normalizedName(input) == expected)
+  }
+
+  @Test func addingIgnoresCaseAndIsIdempotent() throws {
+    let database = try makeDatabase()
+    let names = try database.write { db in
+      let note = try Note.create(in: nil, body: "n", db: db)
+      try Note.addTag(named: "Recipes", to: note.id, db: db)
+      try Note.addTag(named: "recipes", to: note.id, db: db)
+      try Note.addTag(named: "#tax", to: note.id, db: db)
+      #expect(try Tag.all.fetchCount(db) == 2)
+      #expect(try NoteTag.all.fetchCount(db) == 2)
+      return try Note.tagNames(of: note.id, db: db)
+    }
+    #expect(names == ["Recipes", "tax"])
+  }
+
+  @Test func sharedTagIsReusedAcrossNotes() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let a = try Note.create(in: nil, body: "a", db: db)
+      let b = try Note.create(in: nil, body: "b", db: db)
+      try Note.addTag(named: "work", to: a.id, db: db)
+      try Note.addTag(named: "Work", to: b.id, db: db)
+      #expect(try Tag.all.fetchCount(db) == 1)
+    }
+  }
+
+  @Test func removingUnlinksButKeepsTheTag() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "n", db: db)
+      try Note.addTag(named: "travel", to: note.id, db: db)
+      try Note.removeTag(named: "TRAVEL", from: note.id, db: db)
+      #expect(try Note.tagNames(of: note.id, db: db).isEmpty)
+      #expect(try Tag.all.fetchCount(db) == 1)
+    }
+  }
+
+  @Test func renameMergesIntoAnExistingTag() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let a = try Note.create(in: nil, body: "a", db: db)
+      let b = try Note.create(in: nil, body: "b", db: db)
+      try Note.addTag(named: "food", to: a.id, db: db)
+      try Note.addTag(named: "recipes", to: a.id, db: db)
+      try Note.addTag(named: "food", to: b.id, db: db)
+      try Tag.rename("food", to: "Recipes", db: db)
+      #expect(try Tag.all.fetchAll(db).map(\.name) == ["Recipes"])
+      #expect(try Note.tagNames(of: a.id, db: db) == ["Recipes"])
+      #expect(try Note.tagNames(of: b.id, db: db) == ["Recipes"])
+      #expect(try NoteTag.all.fetchCount(db) == 2)  // a's duplicate link was dropped
+    }
+  }
+
+  @Test func renameChangesCase() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "n", db: db)
+      try Note.addTag(named: "ideas", to: note.id, db: db)
+      try Tag.rename("ideas", to: "Ideas", db: db)
+      #expect(try Note.tagNames(of: note.id, db: db) == ["Ideas"])
+    }
+  }
+
+  @Test func deleteKeepsNotes() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "n", db: db)
+      try Note.addTag(named: "old", to: note.id, db: db)
+      try Tag.delete(named: "OLD", db: db)
+      #expect(try Tag.all.fetchCount(db) == 0)
+      #expect(try NoteTag.all.fetchCount(db) == 0)
+      #expect(try Note.all.fetchCount(db) == 1)
+    }
+  }
+
+  @Test func usesExcludeTrashedNotes() throws {
+    let database = try makeDatabase()
+    let uses = try database.write { db in
+      let kept = try Note.create(in: nil, body: "Kept", db: db)
+      let trashed = try Note.create(in: nil, body: "Trashed", db: db)
+      try Note.addTag(named: "x", to: kept.id, db: db)
+      try Note.addTag(named: "x", to: trashed.id, db: db)
+      try Note.trash(trashed.id, db: db)
+      return try TagUse.untrashed.fetchAll(db)
+    }
+    #expect(uses.map(\.title) == ["Kept"])
+  }
+
+  @Test func mergesAcrossStores() async throws {
+    let databases = try BreveDatabases.inMemory()
+    try await databases.synced.write { db in
+      let a = try Note.create(in: nil, body: "Beta", db: db)
+      let b = try Note.create(in: nil, body: "Alpha", db: db)
+      try Note.addTag(named: "work", to: a.id, db: db)
+      try Note.addTag(named: "work", to: b.id, db: db)
+      _ = try Tag.insert { Tag(id: UUID(), name: "unused") }.execute(db)
+    }
+    try await databases.local.write { db in
+      let c = try Note.create(in: nil, body: "Gamma", db: db)
+      try Note.addTag(named: "Work", to: c.id, db: db)
+    }
+    var names: [String] = []
+    var uses: [(StoreKind, TagUse)] = []
+    for store in StoreKind.allCases {
+      let (storeNames, storeUses) = try await databases[store].read { db in
+        (try Tag.all.fetchAll(db).map(\.name), try TagUse.untrashed.fetchAll(db))
+      }
+      names += storeNames
+      uses += storeUses.map { (store, $0) }
+    }
+    let merged = Tags.merge(names: names, uses: uses)
+    #expect(merged.map(\.name) == ["unused", "work"])  // "work" is used on more notes than "Work"
+    #expect(merged[0].notes.isEmpty)
+    #expect(merged[1].notes.map(\.summary.title) == ["Alpha", "Beta", "Gamma"])
+    #expect(Set(merged[1].notes.map(\.store)) == [.iCloud, .local])
+  }
+}
