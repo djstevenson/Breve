@@ -37,7 +37,13 @@ struct BreveCommands: Commands {
             Divider()
             Button("New Window") { openWindow(id: "main") }
                 .keyboardShortcut("n", modifiers: [.command, .option])
+            Divider()
+            Button("Quick Open…") { model?.showQuickOpen() }
+                .keyboardShortcut("p")
+                .disabled(model == nil)
         }
+        // Breve doesn't print; ⌘P is Quick Open.
+        CommandGroup(replacing: .printItem) {}
         CommandGroup(replacing: .importExport) {
             Button("Import from Apple Notes…") { model?.showImportFromNotes() }
                 .disabled(model == nil)
