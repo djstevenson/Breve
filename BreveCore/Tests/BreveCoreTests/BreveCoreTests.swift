@@ -252,8 +252,8 @@ func makeDatabase() throws -> any DatabaseWriter {
 
   @Test func searchesBothStores() async throws {
     let databases = try BreveDatabases.inMemory()
-    try await databases.synced.write { db in try Note.create(in: nil, body: "shared idea", db: db) }
-    try await databases.local.write { db in try Note.create(in: nil, body: "private idea", db: db) }
+    try await databases.synced.write { db in _ = try Note.create(in: nil, body: "shared idea", db: db) }
+    try await databases.local.write { db in _ = try Note.create(in: nil, body: "private idea", db: db) }
 
     let hits = try await Search.plain("idea", in: databases)
     #expect(Set(hits.map(\.store)) == [.iCloud, .local])
@@ -267,5 +267,104 @@ extension TreeNode {
     case .folder(let folder, _): folder.name
     case .note(let note): note.title
     }
+  }
+}
+
+@Suite struct LineSearchTests {
+  func search(_ text: String, _ kind: LineQuery.Kind = .exact, matchCase: Bool = false, in database: any DatabaseWriter) throws -> [NoteMatches] {
+    try database.read { db in
+      try Search.lines(LineQuery(text, kind: kind, matchCase: matchCase), store: .iCloud, db: db)
+    }
+  }
+
+  @Test func findsSubstringsInsideWords() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Note.create(in: nil, body: "# Typos\n\nA blockqote here", db: db) }
+    let results = try search("qote", in: database)
+    #expect(results.count == 1)
+    #expect(results.first?.lines.map(\.line) == [3])
+    #expect(results.first?.lines.first?.markedText == "A block\u{2}qote\u{3} here")
+  }
+
+  @Test func shortQueriesScanEveryNote() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      _ = try Note.create(in: nil, body: "x = 1\ny = 2", db: db)
+      _ = try Note.create(in: nil, body: "nothing", db: db)
+    }
+    #expect(try search("y ", in: database).first?.lines.map(\.line) == [2])
+    #expect(try search("q", in: database).isEmpty)
+  }
+
+  @Test func matchCase() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Note.create(in: nil, body: "Swift\nswift", db: db) }
+    #expect(try search("swift", in: database).first?.totalLineCount == 2)
+    #expect(try search("swift", matchCase: true, in: database).first?.lines.map(\.line) == [2])
+    #expect(try search("SWIFT", matchCase: true, in: database).isEmpty)
+  }
+
+  @Test func offsetsAreUTF16AndLinesFollowTheEditor() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Note.create(in: nil, body: "one\r\n👍 two\rthree\n  four two", db: db) }
+    let lines = try #require(try search("two", in: database).first).lines
+    #expect(lines.map(\.line) == [2, 4])
+    #expect(lines[0].firstMatch == 3..<6)  // 👍 is two UTF-16 units, then a space
+    #expect(lines[1].firstMatch == 7..<10)
+    #expect(lines[1].text == "four two")  // leading whitespace removed
+    #expect(lines[1].ranges == [5..<8])
+  }
+
+  @Test func regexAnchorsMatchLines() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Note.create(in: nil, body: "# A\ntext # not\n## B", db: db) }
+    #expect(try search("^#+ ", .regex, in: database).first?.lines.map(\.line) == [1, 3])
+  }
+
+  @Test func invalidRegexThrows() throws {
+    let database = try makeDatabase()
+    #expect(throws: SearchError.self) { try search("(", .regex, in: database) }
+  }
+
+  @Test func trigramIndexFollowsInsertUpdateAndDelete() throws {
+    let database = try makeDatabase()
+    let note = try database.write { db in try Note.create(in: nil, body: "alpha", db: db) }
+    #expect(try search("lph", in: database).count == 1)
+    try database.write { db in try Note.updateBody(note.id, to: "beta", db: db) }
+    #expect(try search("lph", in: database).isEmpty)
+    #expect(try search("eta", in: database).count == 1)
+    try database.write { db in try Note.delete(note).execute(db) }
+    #expect(try search("eta", in: database).isEmpty)
+  }
+
+  @Test func migrationIndexesExistingNotes() throws {
+    // Migrate up to just before the trigram index, add a note, then finish migrating.
+    let database = try DatabaseQueue()
+    try DatabaseMigrator.breve.migrate(database, upTo: "Create foreign key indexes")
+    try database.write { db in
+      try db.execute(sql: "INSERT INTO notes (id, title, body) VALUES ('00000000-0000-0000-0000-000000000001', 'Old', 'an old blockqote')")
+    }
+    try DatabaseMigrator.breve.migrate(database)
+    #expect(try search("qote", in: database).count == 1)
+  }
+
+  @Test func excludesTrashAndSortsNewestFirst() throws {
+    let database = try makeDatabase()
+    let (older, newer) = try database.write { db in
+      let older = try Note.create(in: nil, body: "match", now: Date(timeIntervalSince1970: 1), db: db)
+      let newer = try Note.create(in: nil, body: "match", now: Date(timeIntervalSince1970: 2), db: db)
+      let trashed = try Note.create(in: nil, body: "match", now: Date(timeIntervalSince1970: 3), db: db)
+      try Note.trash(trashed.id, db: db)
+      return (older, newer)
+    }
+    #expect(try search("match", in: database).map(\.noteID) == [newer.id, older.id])
+  }
+
+  @Test func searchesBothStores() async throws {
+    let databases = try BreveDatabases.inMemory()
+    try await databases.synced.write { db in _ = try Note.create(in: nil, body: "shared text", db: db) }
+    try await databases.local.write { db in _ = try Note.create(in: nil, body: "more shared", db: db) }
+    let results = try await Search.lines(LineQuery("shared", kind: .exact), in: databases)
+    #expect(Set(results.map(\.store)) == [.iCloud, .local])
   }
 }

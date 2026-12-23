@@ -51,13 +51,16 @@ public func openBreveDatabase(at url: URL?) throws -> any DatabaseWriter {
   return database
 }
 
-/// Keeps the `noteTexts` full-text index in step with `notes`.
+/// Keeps the `noteTexts` and `noteTrigrams` full-text indexes in step with `notes`.
 /// Temporary triggers aren't part of the schema, so they're never synced.
 func installTriggers(_ db: Database) throws {
   try Note.createTemporaryTrigger(
     after: .insert { new in
       NoteText.insert {
         NoteText.Columns(noteID: new.id, title: new.title, body: new.body)
+      }
+      NoteTrigram.insert {
+        NoteTrigram.Columns(noteID: new.id, body: new.body)
       }
     }
   )
@@ -73,6 +76,9 @@ func installTriggers(_ db: Database) throws {
           $0.title = new.title
           $0.body = new.body
         }
+      NoteTrigram
+        .where { $0.noteID.eq(new.id) }
+        .update { $0.body = new.body }
     }
   )
   .execute(db)
@@ -80,6 +86,9 @@ func installTriggers(_ db: Database) throws {
   try Note.createTemporaryTrigger(
     after: .delete { old in
       NoteText
+        .where { $0.noteID.eq(old.id) }
+        .delete()
+      NoteTrigram
         .where { $0.noteID.eq(old.id) }
         .delete()
     }

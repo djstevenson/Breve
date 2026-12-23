@@ -115,6 +115,26 @@ extension DatabaseMigrator {
       }
     }
 
+    migrator.registerMigration("Create trigram index") { db in
+      try #sql(
+        """
+        CREATE VIRTUAL TABLE "noteTrigrams" USING fts5(
+          "noteID" UNINDEXED,
+          "body",
+          tokenize = 'trigram case_sensitive 0'
+        )
+        """
+      )
+      .execute(db)
+      // Index the notes that existed before this migration.
+      try #sql(
+        """
+        INSERT INTO "noteTrigrams" ("noteID", "body") SELECT "id", "body" FROM "notes"
+        """
+      )
+      .execute(db)
+    }
+
     return migrator
   }
 }

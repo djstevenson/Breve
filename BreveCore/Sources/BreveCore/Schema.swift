@@ -107,3 +107,11 @@ public nonisolated struct NoteText: FTS5 {
   public let title: String
   public let body: String
 }
+
+/// Trigram full-text index of note bodies, for exact substring search (`Search.lines`).
+/// Kept current by temporary triggers, like `NoteText`; never synced.
+@Table
+public nonisolated struct NoteTrigram: FTS5 {
+  public let noteID: Note.ID
+  public let body: String
+}
