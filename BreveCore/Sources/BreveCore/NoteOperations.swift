@@ -13,12 +13,17 @@ public enum BreveError: Error, Equatable, Sendable {
 
 extension Note {
   /// Creates a note. Its title is derived from `body`.
+  ///
+  /// - Parameters:
+  ///   - now: The creation date.
+  ///   - modifiedAt: The modification date, if not `now` (e.g. when importing).
   @discardableResult
   public static func create(
     in folderID: Folder.ID?,
     body: String = "",
     id: UUID = UUID(),
     now: Date = Date(),
+    modifiedAt: Date? = nil,
     db: Database
   ) throws -> Note {
     let note = Note(
@@ -27,7 +32,7 @@ extension Note {
       title: deriveTitle(from: body),
       body: body,
       createdAt: now,
-      modifiedAt: now
+      modifiedAt: modifiedAt ?? now
     )
     try Note.insert { note }.execute(db)
     return note

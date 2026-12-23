@@ -368,3 +368,77 @@ extension TreeNode {
     #expect(Set(results.map(\.store)) == [.iCloud, .local])
   }
 }
+
+@Suite struct ImportTests {
+  let created = Date(timeIntervalSince1970: 1_000_000)
+  let modified = Date(timeIntervalSince1970: 2_000_000)
+
+  var sample: ImportFolder {
+    ImportFolder(
+      name: "ignored",
+      folders: [
+        ImportFolder(
+          name: "Recipes",
+          folders: [ImportFolder(name: "Baking", notes: [note("# Bread")])],
+          notes: [note("Soup\nwith leeks")]
+        )
+      ],
+      notes: [note("Top level")]
+    )
+  }
+
+  func note(_ markdown: String) -> ImportedNote {
+    ImportedNote(markdown: markdown, createdAt: created, modifiedAt: modified)
+  }
+
+  @Test func writesTheTreeWithDatesAndRevisions() throws {
+    let database = try makeDatabase()
+    let result = try database.write { db in
+      try Import.write(sample, named: "Apple Notes", deviceName: "Apple Notes import", db: db)
+    }
+    #expect(result.folderName == "Apple Notes")
+    #expect(result.noteCount == 3)
+    #expect(sample.totalNoteCount == 3)
+
+    try database.read { db in
+      let folders = try Folder.all.fetchAll(db)
+      let notes = try Note.all.fetchAll(db)
+      let tree = buildTree(folders: folders, notes: try NoteSummary.untrashed.fetchAll(db))
+      #expect(tree.count == 1)
+      guard case .folder(let top, let children) = try #require(tree.first) else {
+        Issue.record("expected a folder")
+        return
+      }
+      #expect(top.id == result.folderID)
+      #expect(children.count == 2)  // Recipes, then "Top level"
+
+      let bread = try #require(notes.first { $0.title == "Bread" })
+      #expect(bread.createdAt == created)
+      #expect(bread.modifiedAt == modified)
+      let baking = try #require(folders.first { $0.name == "Baking" })
+      #expect(bread.folderID == baking.id)
+
+      let revisions = try NoteRevision.all.fetchAll(db)
+      #expect(revisions.count == 3)
+      #expect(revisions.allSatisfy { $0.deviceName == "Apple Notes import" && $0.createdAt == modified })
+    }
+  }
+
+  @Test func avoidsReusingATopLevelFolderName() throws {
+    let database = try makeDatabase()
+    let names = try database.write { db in
+      try Folder.create(named: "Apple Notes", in: nil, db: db)
+      let second = try Import.write(sample, named: "Apple Notes", deviceName: "x", db: db)
+      let third = try Import.write(sample, named: "Apple Notes", deviceName: "x", db: db)
+      return [second.folderName, third.folderName]
+    }
+    #expect(names == ["Apple Notes 2", "Apple Notes 3"])
+  }
+
+  @Test func importedNotesAreSearchable() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Import.write(sample, named: "Apple Notes", deviceName: "x", db: db) }
+    let hits = try database.read { db in try Search.plain("leeks", store: .iCloud, db: db) }
+    #expect(hits.map(\.title) == ["Soup"])
+  }
+}
