@@ -50,6 +50,8 @@ final class WindowModel {
     private(set) var searchError: String?
     /// A match to select in the editor, set when a search result line is chosen.
     private(set) var revealRequest: EditorReveal?
+    /// Shows the Quick Open panel (⌘P).
+    var isShowingQuickOpen = false
     /// Shows the Import from Apple Notes sheet.
     var isImportingFromNotes = false
     /// Incremented to ask the inspector's tag field to take focus (Note › Add Tag…).
@@ -191,6 +193,12 @@ final class WindowModel {
                 }
             }
         }
+    }
+
+    // MARK: Quick Open
+
+    func showQuickOpen() {
+        isShowingQuickOpen = true
     }
 
     // MARK: Importing

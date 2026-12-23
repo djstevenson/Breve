@@ -141,8 +141,12 @@ sidebar and the note pane.
   Done (Esc). Later: sync status. With several notes selected it shows the
   tags they all share (adding or removing a token applies to all) and the
   tags only some have, with buttons to add to all or remove from all.
-- **Quick Open (⌘P)** to jump to a note by fuzzy title, and a **command
-  palette (⌘⇧P)**
+- **Quick Open (⌘P, done):** fuzzy-matches note titles in both stores
+  (word starts and consecutive runs rank higher, ties go to the newest);
+  with no query, the most recently edited notes. A sheet with an
+  `NSTextField` (↑/↓, Return, Esc via the field editor's commands) over an
+  `NSTableView` that owns the selection; double-click opens. ⌘P replaces
+  Print. Command palette (⇧⌘P) deferred until after sync.
 - **Open in New Tab/Window** using native macOS window tabs; no custom tabs
 - Keep selection and navigation state out of the views, so a three-column
   layout (separate note list) can be added later without a rewrite
@@ -154,9 +158,9 @@ sidebar and the note pane.
    the CodeMirror bridge, autosave, Edit/Split/Preview, sidebar Search mode
 2b. **Search and import** (done): exact and regex search, Import from Apple
    Notes
-3. **Organization:** tags (inspector, Tags mode), multi-select and
-   revision history (done); next: Quick Open. The command palette is
-   deferred until after sync.
+3. **Organization** (done): tags (inspector, Tags mode), multi-select,
+   revision history, Quick Open. The command palette is deferred until
+   after sync.
 4. **Sync:** iCloud through SyncEngine, moving between roots, attachments
    synced as assets
 5. **Rich content:** attachments and images in the editor, table

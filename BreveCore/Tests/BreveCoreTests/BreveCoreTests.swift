@@ -654,3 +654,53 @@ extension TreeNode {
     }
   }
 }
+
+@Suite struct QuickOpenTests {
+  @Test func matchesSubsequenceIgnoringCaseAndDiacritics() throws {
+    #expect(FuzzyMatch.match("mtgnts", in: "Meeting notes") != nil)
+    #expect(FuzzyMatch.match("CAFE", in: "Café ideas") != nil)
+    #expect(FuzzyMatch.match("meeting notes", in: "Meeting notes")?.positions.count == 12)
+    #expect(FuzzyMatch.match("xyz", in: "Meeting notes") == nil)
+    #expect(FuzzyMatch.match("seton", in: "notes") == nil)  // order matters
+  }
+
+  @Test func prefersWordStartsAndConsecutiveRuns() throws {
+    let wordStarts = try #require(FuzzyMatch.match("mn", in: "Meeting notes"))
+    #expect(wordStarts.positions == [0, 8])
+    let prefix = try #require(FuzzyMatch.match("rec", in: "Recipes"))
+    let scattered = try #require(FuzzyMatch.match("rec", in: "Rough ice cream"))
+    #expect(prefix.score > scattered.score)
+  }
+
+  @Test func ranksBestFirstThenNewest() throws {
+    let old = Date(timeIntervalSince1970: 0)
+    let new = Date(timeIntervalSince1970: 1000)
+    func note(_ title: String, _ date: Date) -> (StoreKind, QuickOpenNote) {
+      (.iCloud, QuickOpenNote(id: UUID(), folderID: nil, title: title, modifiedAt: date))
+    }
+    let notes = [note("Tax return", old), note("Tax 2025", new), note("Shopping", new)]
+    #expect(QuickOpen.rank("tax", notes: notes).map(\.note.title) == ["Tax 2025", "Tax return"])
+    #expect(QuickOpen.rank("tr", notes: notes).first?.note.title == "Tax return")
+    #expect(QuickOpen.rank("", notes: notes).first?.note.modifiedAt == new)
+    #expect(QuickOpen.rank("", notes: notes, limit: 2).count == 2)
+  }
+
+  @Test func folderPathsWalkUpToTheTop() throws {
+    let personal = Folder(id: UUID(), parentID: nil, name: "Personal")
+    let recipes = Folder(id: UUID(), parentID: personal.id, name: "Recipes")
+    let paths = QuickOpen.folderPaths([recipes, personal])
+    #expect(paths[recipes.id] == "Personal › Recipes")
+    #expect(paths[personal.id] == "Personal")
+  }
+
+  @Test func untrashedQueryExcludesTrash() throws {
+    let database = try makeDatabase()
+    let titles = try database.write { db in
+      try Note.create(in: nil, body: "# Kept", db: db)
+      let gone = try Note.create(in: nil, body: "# Gone", db: db)
+      try Note.trash(gone.id, db: db)
+      return try QuickOpenNote.untrashed.fetchAll(db).map(\.title)
+    }
+    #expect(titles == ["Kept"])
+  }
+}
