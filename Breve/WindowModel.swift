@@ -30,6 +30,8 @@ final class WindowModel {
     private(set) var revealRequest: EditorReveal?
     /// Shows the Import from Apple Notes sheet.
     var isImportingFromNotes = false
+    /// Incremented to ask the inspector's tag field to take focus (Note › Add Tag…).
+    private(set) var tagFocusRequest = 0
     /// Incremented to ask the search field to take keyboard focus (Find in Notes, ⇧⌘F).
     private(set) var searchFocusRequest = 0
 
@@ -120,6 +122,13 @@ final class WindowModel {
                 columns: line.firstMatch
             )
         }
+    }
+
+    // MARK: Tags
+
+    /// Note › Add Tag…: the window shows the inspector and focuses its tag field.
+    func requestAddTag() {
+        tagFocusRequest += 1
     }
 
     // MARK: Importing
@@ -241,6 +250,8 @@ final class WindowModel {
 // MARK: - Focused value
 
 extension FocusedValues {
+    /// Whether the key window's inspector is showing, for the View menu.
+    @Entry var inspectorVisible: Binding<Bool>?
     /// The key window's model, so menu commands act on the frontmost window.
     @Entry var windowModel: WindowModel?
 }

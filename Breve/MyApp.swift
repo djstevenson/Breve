@@ -16,6 +16,7 @@ import SwiftUI
         .commands {
             BreveCommands()
             EditorModeCommands()
+            InspectorCommands()
         }
     }
 }
@@ -65,6 +66,27 @@ struct EditorModeCommands: Commands {
                 .disabled(mode == nil)
             }
             Divider()
+        }
+    }
+}
+
+/// View › Show/Hide Inspector, and the Note menu's Add Tag….
+struct InspectorCommands: Commands {
+    @FocusedValue(\.inspectorVisible) private var inspectorVisible
+    @FocusedValue(\.windowModel) private var model
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            Button(inspectorVisible?.wrappedValue == true ? "Hide Inspector" : "Show Inspector") {
+                inspectorVisible?.wrappedValue.toggle()
+            }
+            .keyboardShortcut("0", modifiers: [.command, .option])
+            .disabled(inspectorVisible == nil)
+        }
+        CommandMenu("Note") {
+            Button("Add Tag…") { model?.requestAddTag() }
+                .keyboardShortcut("t", modifiers: [.command, .control])
+                .disabled(model?.selection?.noteID == nil)
         }
     }
 }

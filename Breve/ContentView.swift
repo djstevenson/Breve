@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var model = WindowModel()
     /// Remembered per window, including across relaunches.
     @SceneStorage("editorMode") private var editorMode = EditorMode.edit
+    @SceneStorage("showInspector") private var showInspector = false
 
     var body: some View {
         NavigationSplitView {
@@ -13,6 +14,16 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             NotePane(selection: model.selection, mode: editorMode, reveal: model.revealRequest)
+                .inspector(isPresented: $showInspector) {
+                    NoteInspector(note: model.selection?.noteRef, tagFocusRequest: model.tagFocusRequest)
+                        .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
+                        .toolbar {
+                            ToolbarItem {
+                                Button("Inspector", systemImage: "sidebar.right") { showInspector.toggle() }
+                                    .help("Show or hide the inspector (⌥⌘0)")
+                            }
+                        }
+                }
                 .toolbar {
                     if model.selection?.noteID != nil {
                         ToolbarItem {
@@ -34,6 +45,8 @@ struct ContentView: View {
         }
         .focusedSceneValue(\.windowModel, model)
         .focusedSceneValue(\.editorMode, $editorMode)
+        .focusedSceneValue(\.inspectorVisible, $showInspector)
+        .onChange(of: model.tagFocusRequest) { showInspector = true }
     }
 }
 
