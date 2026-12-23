@@ -11,7 +11,8 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   Moving between roots = delete in one, insert in the other.
 - Tags are separate metadata (never parsed from the body). They exist in
   each database and are merged by name, ignoring case.
-- Keep revision history for every note; revisions are insert-only and sync
+- Keep revision history for every note; revisions are insert-only and sync.
+  Diffs read old → new (red removed since, green added since)
 - Attachments in their own table (BLOB), referenced from Markdown as
   breve-attachment://<uuid>
 - Conflicts: newest wins; revisions make the loser recoverable
@@ -35,7 +36,7 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Tests: `swift test --package-path BreveCore` (Xcode's ⌘U doesn't run
   local package tests)
 - Done: core, Mac UI, exact/regex search, Apple Notes import, tags
-  (inspector + Tags sidebar), multi-select. Next: revision history, then
-  Quick Open, then sync. No sync yet.
+  (inspector + Tags sidebar), multi-select, revision history. Next: Quick
+  Open, then sync. No sync yet.
 - Each feature goes on its own branch (feature/…); the user merges to main
   via a GitHub PR.

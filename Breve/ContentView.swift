@@ -17,10 +17,17 @@ struct ContentView: View {
                 selection: model.selection,
                 selectedCount: model.selectedItems.count,
                 mode: editorMode,
-                reveal: model.revealRequest
+                reveal: model.revealRequest,
+                viewedRevision: $model.viewedRevision,
+                showRevisionChanges: $model.showRevisionChanges,
+                openNote: { model.selection = SidebarItem(store: $0.store, node: .note($0.id)) }
             )
                 .inspector(isPresented: $showInspector) {
-                    NoteInspector(notes: model.selectedNotes, tagFocusRequest: model.tagFocusRequest)
+                    NoteInspector(
+                        notes: model.selectedNotes,
+                        tagFocusRequest: model.tagFocusRequest,
+                        viewedRevision: $model.viewedRevision
+                    )
                         .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
                         .toolbar {
                             ToolbarItem {

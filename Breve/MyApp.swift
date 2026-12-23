@@ -74,6 +74,7 @@ struct EditorModeCommands: Commands {
 struct InspectorCommands: Commands {
     @FocusedValue(\.inspectorVisible) private var inspectorVisible
     @FocusedValue(\.windowModel) private var model
+    @FocusedValue(\.noteEditor) private var editor
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
@@ -87,6 +88,10 @@ struct InspectorCommands: Commands {
             Button("Add Tag…") { model?.requestAddTag() }
                 .keyboardShortcut("t", modifiers: [.command, .control])
                 .disabled(model?.selectedNotes.isEmpty ?? true)
+            Divider()
+            Button("Save Version") { editor?.saveVersion() }
+                .keyboardShortcut("s")
+                .disabled(editor?.note == nil || editor?.shownRevision != nil)
         }
     }
 }

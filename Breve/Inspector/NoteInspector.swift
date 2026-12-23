@@ -8,10 +8,12 @@ struct NoteInspector: View {
     let notes: Set<NoteRef>
     /// Changes when the tag field should take focus (Note › Add Tag…).
     var tagFocusRequest: Int
+    /// The revision showing in the note pane, chosen from the History section.
+    @Binding var viewedRevision: RevisionSummary?
 
     var body: some View {
         if notes.count == 1, let note = notes.first {
-            NoteInspectorContent(note: note, tagFocusRequest: tagFocusRequest)
+            NoteInspectorContent(note: note, tagFocusRequest: tagFocusRequest, viewedRevision: $viewedRevision)
                 // Rebuild the observed queries for each note.
                 .id(note)
         } else if notes.count > 1 {
@@ -26,18 +28,25 @@ struct NoteInspector: View {
 private struct NoteInspectorContent: View {
     let note: NoteRef
     var tagFocusRequest: Int
+    @Binding var viewedRevision: RevisionSummary?
 
     @FetchAll private var rows: [Note]
     @FetchAll private var folders: [Folder]
     @FetchAll private var tags: [String]
     @FetchAll private var syncedTagNames: [String]
     @FetchAll private var localTagNames: [String]
+    @FetchAll private var revisions: [RevisionSummary]
     @Dependency(\.breveDatabases) private var databases
+    @State private var showsAllRevisions = false
 
-    init(note: NoteRef, tagFocusRequest: Int) {
+    /// How many revisions History lists before "Show All".
+    private static let revisionLimit = 50
+
+    init(note: NoteRef, tagFocusRequest: Int, viewedRevision: Binding<RevisionSummary?>) {
         @Dependency(\.breveDatabases) var databases
         self.note = note
         self.tagFocusRequest = tagFocusRequest
+        _viewedRevision = viewedRevision
         let database = databases[note.store]
         let id = note.id
         _rows = FetchAll(Note.where { $0.id.eq(id) }, database: database)
@@ -48,6 +57,7 @@ private struct NoteInspectorContent: View {
         )
         _syncedTagNames = FetchAll(Tag.select(\.name), database: databases.synced)
         _localTagNames = FetchAll(Tag.select(\.name), database: databases.local)
+        _revisions = FetchAll(RevisionSummary.history(of: id), database: database)
     }
 
     var body: some View {
@@ -72,6 +82,24 @@ private struct NoteInspectorContent: View {
                     }
                     LabeledContent("Modified") {
                         Text(row.modifiedAt, format: .dateTime.day().month().year().hour().minute())
+                    }
+                }
+            }
+            Section("History") {
+                if revisions.isEmpty {
+                    Text("Versions are saved as you edit, after a pause or when you switch notes. Save Version (⌘S) saves one now.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    let shown = showsAllRevisions ? revisions : Array(revisions.prefix(Self.revisionLimit))
+                    ForEach(shown) { revision in
+                        RevisionRow(revision: revision, isViewed: viewedRevision?.id == revision.id) {
+                            viewedRevision = viewedRevision?.id == revision.id ? nil : revision
+                        }
+                    }
+                    if shown.count < revisions.count {
+                        Button("Show All \(revisions.count)") { showsAllRevisions = true }
+                            .buttonStyle(.link)
                     }
                 }
             }
@@ -102,6 +130,37 @@ private struct NoteInspectorContent: View {
         withErrorReporting {
             try databases[note.store].write { db in try change(db) }
         }
+    }
+}
+
+/// A saved version: when, and on which Mac. Clicking it shows it in the note pane.
+private struct RevisionRow: View {
+    let revision: RevisionSummary
+    let isViewed: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(revision.createdAt, format: .dateTime.weekday(.abbreviated).day().month().year().hour().minute())
+                    if !revision.deviceName.isEmpty {
+                        Text(revision.deviceName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                if isViewed {
+                    Image(systemName: "eye")
+                        .foregroundStyle(.tint)
+                        .accessibilityLabel("Showing")
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(isViewed ? "Click to return to the current text" : "Click to view this version")
     }
 }
 
@@ -229,7 +288,7 @@ private func uniqueTagNames(_ names: [String]) -> [String] {
 
 #Preview(traits: .dependencies { try $0.bootstrapDatabase() }) {
     @Previewable @State var note: NoteRef?
-    NoteInspector(notes: note.map { [$0] } ?? [], tagFocusRequest: 0)
+    NoteInspector(notes: note.map { [$0] } ?? [], tagFocusRequest: 0, viewedRevision: .constant(nil))
         .frame(width: 280, height: 400)
         .task {
             @Dependency(\.breveDatabases) var databases
@@ -238,6 +297,9 @@ private func uniqueTagNames(_ names: [String]) -> [String] {
                 let created = try Note.create(in: folder.id, body: "# Pancakes", db: db)
                 try Note.addTag(named: "breakfast", to: created.id, db: db)
                 try Note.addTag(named: "family favourites", to: created.id, db: db)
+                try NoteRevision.recordIfChanged(noteID: created.id, deviceName: "MacBook Pro", now: Date() - 86_400, db: db)
+                try Note.updateBody(created.id, to: "# Pancakes\n\nServes 4", db: db)
+                try NoteRevision.recordIfChanged(noteID: created.id, deviceName: "Mac Studio", db: db)
                 return NoteRef(store: .iCloud, id: created.id)
             }
         }

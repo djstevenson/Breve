@@ -1,7 +1,7 @@
 // Breve's Markdown editor: CodeMirror 6 in a WKWebView.
 //
 // Swift → JS: window.breve.load(noteID, text), .focus(), .setMode("edit" | "split" | "preview"),
-//   .reveal(noteID, line, from, to)
+//   .reveal(noteID, line, from, to), .showRevision(noteID, text, currentText, showChanges)
 // JS → Swift (window.webkit.messageHandlers.breve.postMessage):
 //   { type: "ready" }
 //   { type: "changed", noteID, text }          at most once per animation frame; Swift
@@ -19,6 +19,7 @@ import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-markdown";
+import { unifiedMergeView } from "@codemirror/merge";
 import MarkdownIt from "markdown-it";
 import taskLists from "markdown-it-task-lists";
 
@@ -130,12 +131,44 @@ function extensions() {
   ];
 }
 
+/**
+ * A read-only revision. With `originalText` (the revision), the document is the current
+ * text and changes read old → new, as in any diff: red is text removed since the revision,
+ * green is text added since.
+ */
+function revisionExtensions(originalText) {
+  return [
+    highlightSpecialChars(),
+    drawSelection(),
+    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    highlightSelectionMatches(),
+    EditorView.lineWrapping,
+    markdown({ base: markdownLanguage }),
+    keymap.of([...defaultKeymap, ...searchKeymap]),
+    EditorState.readOnly.of(true),
+    theme,
+    EditorView.updateListener.of((update) => {
+      if (update.selectionSet) postSelection(update.state);
+    }),
+    ...(originalText === null
+      ? []
+      : [unifiedMergeView({
+          original: originalText,
+          mergeControls: false,
+          gutter: true,
+          collapseUnchanged: { margin: 3, minSize: 6 },
+        })]),
+  ];
+}
+
 // MARK: Preview
 
 const layout = document.getElementById("layout");
 const preview = document.getElementById("preview");
 let mode = "edit";
 let previewFrame = null;
+/** While a revision is showing, the preview renders it rather than the editor's document. */
+let previewOverride = null;
 
 function previewVisible() {
   return mode !== "edit";
@@ -144,7 +177,7 @@ function previewVisible() {
 function renderPreview() {
   previewFrame = null;
   if (!previewVisible()) return;
-  preview.innerHTML = md.render(view.state.doc.toString());
+  preview.innerHTML = md.render(previewOverride ?? view.state.doc.toString());
 }
 
 /** Re-renders at most once per frame, and only while the preview is showing. */
@@ -177,6 +210,7 @@ window.breve = {
   load(noteID, text) {
     flushChange();
     currentNoteID = noteID;
+    previewOverride = null;
     view.setState(EditorState.create({ doc: text, extensions: extensions() }));
     // setState doesn't run update listeners, so report the initial position and word count.
     postSelection(view.state);
@@ -201,6 +235,24 @@ window.breve = {
       selection: { anchor, head },
       effects: EditorView.scrollIntoView(anchor, { y: "center" }),
     });
+  },
+  /**
+   * Shows a revision of `noteID`, read-only. With `showChanges`, shows the current text
+   * with the changes made since the revision; otherwise the revision's text. The preview
+   * always shows the revision. Calling `load` returns to editing.
+   */
+  showRevision(noteID, text, currentText, showChanges) {
+    flushChange();
+    currentNoteID = noteID;
+    previewOverride = text;
+    view.setState(EditorState.create({
+      doc: showChanges ? currentText : text,
+      extensions: revisionExtensions(showChanges ? text : null),
+    }));
+    postSelection(view.state);
+    view.scrollDOM.scrollTop = 0;
+    preview.scrollTop = 0;
+    renderPreview();
   },
   /** Shows the editor, the preview, or both side by side. The editor keeps its state. */
   setMode(newMode) {

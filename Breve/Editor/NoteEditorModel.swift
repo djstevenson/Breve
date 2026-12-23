@@ -47,6 +47,15 @@ struct EditorReveal: Equatable {
 protocol EditorBridge: AnyObject {
     func load(key: String, text: String)
     func reveal(key: String, line: Int, columns: Range<Int>)
+    /// Shows a revision read-only, optionally highlighting how it differs from `current`.
+    func showRevision(key: String, text: String, current: String, showChanges: Bool)
+}
+
+/// A revision showing read-only in the editor, in place of the note's text.
+struct ShownRevision: Equatable {
+    var id: NoteRevision.ID
+    var text: String
+    var showChanges: Bool
 }
 
 /// Loads, saves and revisions the note shown in a window's editor.
@@ -64,6 +73,8 @@ final class NoteEditorModel {
 
     private(set) var note: NoteRef?
     var stats = Stats()
+    /// The revision showing instead of the note's text, if any.
+    private(set) var shownRevision: ShownRevision?
 
     @ObservationIgnored weak var bridge: EditorBridge? {
         didSet { sendCurrentNote() }
@@ -106,6 +117,7 @@ final class NoteEditorModel {
         guard note != self.note else { return }
         finishEditing()
         self.note = note
+        shownRevision = nil
         stats = Stats()
         loadedText = nil
         guard let note else { return }
@@ -127,8 +139,85 @@ final class NoteEditorModel {
 
     private func sendCurrentNote() {
         guard let note, let loadedText else { return }
-        bridge?.load(key: note.editorKey, text: loadedText)
-        applyReveal()
+        if let shownRevision {
+            bridge?.showRevision(
+                key: note.editorKey,
+                text: shownRevision.text,
+                current: loadedText,
+                showChanges: shownRevision.showChanges
+            )
+        } else {
+            bridge?.load(key: note.editorKey, text: loadedText)
+            applyReveal()
+        }
+    }
+
+    // MARK: Revisions
+
+    /// Shows a revision of the current note read-only (`nil` returns to editing).
+    func showRevision(_ id: NoteRevision.ID?, showChanges: Bool) {
+        guard let note else { return }
+        guard let id else {
+            if shownRevision != nil {
+                shownRevision = nil
+                sendCurrentNote()
+            }
+            return
+        }
+        // Compare against the latest text.
+        saveNow()
+        let text: String?
+        if shownRevision?.id == id {
+            guard shownRevision?.showChanges != showChanges else { return }
+            text = shownRevision?.text
+        } else {
+            text = withErrorReporting {
+                try databases[note.store].read { db in try NoteRevision.body(of: id, db: db) }
+            } ?? nil
+        }
+        guard let text else { return }
+        shownRevision = ShownRevision(id: id, text: text, showChanges: showChanges)
+        sendCurrentNote()
+    }
+
+    /// Restores the shown revision into the note and returns to editing it.
+    func restoreShownRevision() {
+        guard let note, let shownRevision else { return }
+        saveNow()
+        _ = withErrorReporting {
+            try databases[note.store].write { db in
+                try Note.restore(toRevision: shownRevision.id, deviceName: Self.deviceName, db: db)
+            }
+        }
+        // Restoring recorded revisions of both versions.
+        needsRevision.remove(note)
+        self.shownRevision = nil
+        loadedText = withErrorReporting {
+            try databases[note.store].read { db in
+                try Note.find(note.id).select(\.body).fetchOne(db)
+            }
+        } ?? nil
+        sendCurrentNote()
+    }
+
+    /// Creates a new note from the shown revision, next to the current note.
+    func createNoteFromShownRevision() -> NoteRef? {
+        guard let note, let shownRevision else { return nil }
+        let created = withErrorReporting {
+            try databases[note.store].write { db in
+                try Note.createFromRevision(shownRevision.id, deviceName: Self.deviceName, db: db)
+            }
+        } ?? nil
+        return created.map { NoteRef(store: note.store, id: $0.id) }
+    }
+
+    /// Note › Save Version: saves and records a revision of the current note now.
+    func saveVersion() {
+        guard let note, shownRevision == nil else { return }
+        saveNow()
+        needsRevision.insert(note)
+        revisionTask?.cancel()
+        recordRevisions()
     }
 
     /// Selects a match in `reveal.note`, now if it's showing, or once it has loaded.
