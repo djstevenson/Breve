@@ -1,9 +1,92 @@
+import BreveCore
 import SwiftUI
 
 @main struct MyApp: App {
+    init() {
+        prepareDependencies {
+            // If the databases can't be opened there's nothing useful the app can do.
+            try! $0.bootstrapDatabase()
+        }
+    }
+
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView()
+        }
+        .commands {
+            BreveCommands()
+            EditorModeCommands()
+            InspectorCommands()
+        }
+    }
+}
+
+/// File menu commands that act on the frontmost window.
+struct BreveCommands: Commands {
+    @FocusedValue(\.windowModel) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Note") { model?.newNote() }
+                .keyboardShortcut("n")
+                .disabled(model == nil)
+            Button("New Folder") { model?.newFolder() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(model == nil)
+            Divider()
+            Button("New Window") { openWindow(id: "main") }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+        }
+        CommandGroup(replacing: .importExport) {
+            Button("Import from Apple Notes…") { model?.showImportFromNotes() }
+                .disabled(model == nil)
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Find in Notes…") { model?.showSearch() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(model == nil)
+        }
+    }
+}
+
+/// View menu: switch between Edit, Split and Preview in the frontmost window.
+struct EditorModeCommands: Commands {
+    @FocusedValue(\.editorMode) private var mode
+
+    var body: some Commands {
+        CommandGroup(before: .sidebar) {
+            ForEach(EditorMode.allCases) { option in
+                Button {
+                    mode?.wrappedValue = option
+                } label: {
+                    Text(option.title)
+                }
+                .keyboardShortcut(option.shortcut, modifiers: [.command, .option])
+                .disabled(mode == nil)
+            }
+            Divider()
+        }
+    }
+}
+
+/// View › Show/Hide Inspector, and the Note menu's Add Tag….
+struct InspectorCommands: Commands {
+    @FocusedValue(\.inspectorVisible) private var inspectorVisible
+    @FocusedValue(\.windowModel) private var model
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            Button(inspectorVisible?.wrappedValue == true ? "Hide Inspector" : "Show Inspector") {
+                inspectorVisible?.wrappedValue.toggle()
+            }
+            .keyboardShortcut("0", modifiers: [.command, .option])
+            .disabled(inspectorVisible == nil)
+        }
+        CommandMenu("Note") {
+            Button("Add Tag…") { model?.requestAddTag() }
+                .keyboardShortcut("t", modifiers: [.command, .control])
+                .disabled(model?.selection?.noteID == nil)
         }
     }
 }

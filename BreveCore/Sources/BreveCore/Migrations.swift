@@ -1,0 +1,140 @@
+import Foundation
+import SQLiteData
+
+extension DatabaseMigrator {
+  /// The migrator shared by both databases (synced.sqlite and local.sqlite have the same schema).
+  ///
+  /// `eraseDatabaseOnSchemaChange` is deliberately *not* enabled, even in DEBUG: the developer
+  /// uses debug builds with real notes, so schema changes must always go through migrations.
+  static var breve: DatabaseMigrator {
+    var migrator = DatabaseMigrator()
+
+    migrator.registerMigration("Create initial tables") { db in
+      try #sql(
+        """
+        CREATE TABLE "folders" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "parentID" TEXT REFERENCES "folders"("id") ON DELETE CASCADE,
+          "name" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT ''
+        ) STRICT
+        """
+      )
+      .execute(db)
+
+      try #sql(
+        """
+        CREATE TABLE "notes" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "folderID" TEXT REFERENCES "folders"("id") ON DELETE CASCADE,
+          "title" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '',
+          "body" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '',
+          "createdAt" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT CURRENT_TIMESTAMP,
+          "modifiedAt" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT CURRENT_TIMESTAMP,
+          "isTrashed" INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT 0
+        ) STRICT
+        """
+      )
+      .execute(db)
+
+      try #sql(
+        """
+        CREATE TABLE "noteRevisions" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "noteID" TEXT NOT NULL REFERENCES "notes"("id") ON DELETE CASCADE,
+          "body" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '',
+          "createdAt" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT CURRENT_TIMESTAMP,
+          "deviceName" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT ''
+        ) STRICT
+        """
+      )
+      .execute(db)
+
+      try #sql(
+        """
+        CREATE TABLE "tags" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "name" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT ''
+        ) STRICT
+        """
+      )
+      .execute(db)
+
+      try #sql(
+        """
+        CREATE TABLE "noteTags" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "noteID" TEXT NOT NULL REFERENCES "notes"("id") ON DELETE CASCADE,
+          "tagID" TEXT NOT NULL REFERENCES "tags"("id") ON DELETE CASCADE
+        ) STRICT
+        """
+      )
+      .execute(db)
+
+      try #sql(
+        """
+        CREATE TABLE "attachments" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "noteID" TEXT NOT NULL REFERENCES "notes"("id") ON DELETE CASCADE,
+          "filename" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '',
+          "uti" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '',
+          "data" BLOB NOT NULL,
+          "createdAt" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT CURRENT_TIMESTAMP
+        ) STRICT
+        """
+      )
+      .execute(db)
+
+      try #sql(
+        """
+        CREATE VIRTUAL TABLE "noteTexts" USING fts5(
+          "noteID" UNINDEXED,
+          "title",
+          "body",
+          tokenize = 'unicode61 remove_diacritics 2'
+        )
+        """
+      )
+      .execute(db)
+    }
+
+    migrator.registerMigration("Create foreign key indexes") { db in
+      for (index, table, column) in [
+        ("idx_folders_parentID", "folders", "parentID"),
+        ("idx_notes_folderID", "notes", "folderID"),
+        ("idx_noteRevisions_noteID", "noteRevisions", "noteID"),
+        ("idx_noteTags_noteID", "noteTags", "noteID"),
+        ("idx_noteTags_tagID", "noteTags", "tagID"),
+        ("idx_attachments_noteID", "attachments", "noteID"),
+      ] {
+        try #sql(
+          """
+          CREATE INDEX IF NOT EXISTS \(quote: index) ON \(quote: table)(\(quote: column))
+          """
+        )
+        .execute(db)
+      }
+    }
+
+    migrator.registerMigration("Create trigram index") { db in
+      try #sql(
+        """
+        CREATE VIRTUAL TABLE "noteTrigrams" USING fts5(
+          "noteID" UNINDEXED,
+          "body",
+          tokenize = 'trigram case_sensitive 0'
+        )
+        """
+      )
+      .execute(db)
+      // Index the notes that existed before this migration.
+      try #sql(
+        """
+        INSERT INTO "noteTrigrams" ("noteID", "body") SELECT "id", "body" FROM "notes"
+        """
+      )
+      .execute(db)
+    }
+
+    return migrator
+  }
+}

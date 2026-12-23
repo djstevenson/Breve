@@ -1,0 +1,103 @@
+/* Follows the app's light/dark appearance using macOS system colors. */
+:root {
+  color-scheme: light dark;
+  --breve-text: -apple-system-label;
+  --breve-background: -apple-system-text-background;
+  --breve-active-line: color-mix(in srgb, -apple-system-label 4%, transparent);
+  --breve-selection: -apple-system-selected-text-background;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--breve-background);
+  color: var(--breve-text);
+}
+
+#editor {
+  height: 100%;
+}
+
+.cm-editor .cm-activeLine {
+  background: var(--breve-active-line);
+}
+
+.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused .cm-selectionBackground {
+  background: var(--breve-selection) !important;
+}
+
+/* MARK: Edit / Split / Preview layout */
+
+#layout {
+  display: grid;
+  height: 100%;
+}
+#layout.mode-edit { grid-template-columns: 1fr 0; }
+#layout.mode-split { grid-template-columns: 1fr 1fr; }
+#layout.mode-preview { grid-template-columns: 0 1fr; }
+#layout.mode-edit #preview,
+#layout.mode-preview #editor { visibility: hidden; overflow: hidden; }
+#layout.mode-split #preview { border-left: 1px solid var(--breve-separator); }
+
+#editor, #preview {
+  min-width: 0;
+  height: 100%;
+}
+
+/* MARK: Preview styling */
+
+:root {
+  --breve-separator: -apple-system-separator;
+  --breve-secondary: -apple-system-secondary-label;
+  --breve-link: -apple-system-blue;
+  --breve-code-background: color-mix(in srgb, -apple-system-label 6%, transparent);
+}
+
+#preview {
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 16px 24px 48px;
+  font: 14px/1.6 -apple-system, system-ui, sans-serif;
+  -webkit-user-select: text;
+}
+#preview > * { max-width: 72ch; }
+#preview h1, #preview h2, #preview h3, #preview h4, #preview h5, #preview h6 {
+  line-height: 1.25;
+  margin: 1.2em 0 0.5em;
+}
+#preview h1 { font-size: 1.8em; }
+#preview h2 { font-size: 1.45em; }
+#preview h3 { font-size: 1.2em; }
+#preview > :first-child { margin-top: 0; }
+#preview a { color: var(--breve-link); text-decoration: none; }
+#preview a:hover { text-decoration: underline; }
+#preview code {
+  font: 0.9em ui-monospace, "SF Mono", Menlo, monospace;
+  background: var(--breve-code-background);
+  border-radius: 4px;
+  padding: 0.1em 0.3em;
+}
+#preview pre {
+  background: var(--breve-code-background);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+#preview pre code { background: none; padding: 0; }
+#preview blockquote {
+  margin: 0 0 1em;
+  padding: 0 1em;
+  color: var(--breve-secondary);
+  border-left: 3px solid var(--breve-separator);
+}
+#preview table { border-collapse: collapse; margin: 0 0 1em; }
+#preview th, #preview td {
+  border: 1px solid var(--breve-separator);
+  padding: 4px 10px;
+}
+#preview th { font-weight: 600; }
+#preview hr { border: none; border-top: 1px solid var(--breve-separator); }
+#preview img { max-width: 100%; }
+#preview .task-list-item { list-style: none; }
+#preview .task-list-item input { margin: 0 0.4em 0 -1.4em; vertical-align: middle; }

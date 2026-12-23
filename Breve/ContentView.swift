@@ -1,17 +1,103 @@
+import BreveCore
 import SwiftUI
-import Playgrounds
 
+/// The main window: the sidebar and the selected note.
 struct ContentView: View {
+    @State private var model = WindowModel()
+    /// Remembered per window, including across relaunches.
+    @SceneStorage("editorMode") private var editorMode = EditorMode.edit
+    @SceneStorage("showInspector") private var showInspector = false
+
     var body: some View {
-        Text("Hello, world!")
-            .padding()
+        NavigationSplitView {
+            Sidebar(model: model)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 260)
+        } detail: {
+            NotePane(selection: model.selection, mode: editorMode, reveal: model.revealRequest)
+                .inspector(isPresented: $showInspector) {
+                    NoteInspector(note: model.selection?.noteRef, tagFocusRequest: model.tagFocusRequest)
+                        .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
+                        .toolbar {
+                            ToolbarItem {
+                                Button("Inspector", systemImage: "sidebar.right") { showInspector.toggle() }
+                                    .help("Show or hide the inspector (⌥⌘0)")
+                            }
+                        }
+                }
+                .toolbar {
+                    if model.selection?.noteID != nil {
+                        ToolbarItem {
+                            Picker("View", selection: $editorMode) {
+                                ForEach(EditorMode.allCases) { mode in
+                                    Label { Text(mode.title) } icon: { Image(systemName: mode.systemImage) }
+                                        .help(Text(mode.title))
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+                }
+        }
+        .sheet(isPresented: $model.isImportingFromNotes) {
+            AppleNotesImportView { folderID, store in
+                model.showImported(folderID: folderID, in: store)
+            }
+        }
+        .focusedSceneValue(\.windowModel, model)
+        .focusedSceneValue(\.editorMode, $editorMode)
+        .focusedSceneValue(\.inspectorVisible, $showInspector)
+        .onChange(of: model.tagFocusRequest) { showInspector = true }
     }
 }
 
-#Preview {
+/// The sidebar: a Files / Search switcher above the selected list.
+private struct Sidebar: View {
+    @Bindable var model: WindowModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Picker("Sidebar", selection: $model.sidebarMode) {
+                Label("Files", systemImage: "folder").tag(WindowModel.SidebarMode.files)
+                Label("Search", systemImage: "magnifyingglass").tag(WindowModel.SidebarMode.search)
+            }
+            .pickerStyle(.segmented)
+            .labelStyle(.iconOnly)
+            .labelsHidden()
+            .padding(.horizontal, 10)
+
+            switch model.sidebarMode {
+            case .files: FilesSidebar(model: model)
+            case .search: SearchSidebar(model: model)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+#Preview(
+    traits: .dependencies {
+        try $0.bootstrapDatabase()
+        try $0.breveDatabases.seedForPreview()
+    }
+) {
     ContentView()
 }
 
-#Playground {
-    _ = 1 + 2
+extension BreveDatabases {
+    /// A few folders and notes in each store, for previews.
+    func seedForPreview() throws {
+        try synced.write { db in
+            let personal = try Folder.create(named: "Personal", in: nil, db: db)
+            let recipes = try Folder.create(named: "Recipes", in: personal.id, db: db)
+            try Folder.create(named: "Travel", in: personal.id, db: db)
+            try Note.create(in: recipes.id, body: "# Pancakes\n\n- 2 eggs\n- 200 g flour", db: db)
+            try Note.create(in: personal.id, body: "# Reading list", db: db)
+            try Note.create(in: nil, body: "# Welcome to Breve\n\nMarkdown notes.", db: db)
+            try Note.create(in: nil, db: db)
+        }
+        try local.write { db in
+            let work = try Folder.create(named: "Work", in: nil, db: db)
+            try Note.create(in: work.id, body: "# 1:1 notes", db: db)
+        }
+    }
 }
