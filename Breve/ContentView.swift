@@ -4,15 +4,31 @@ import SwiftUI
 /// The main window: the sidebar and the selected note.
 struct ContentView: View {
     @State private var model = WindowModel()
+    /// Remembered per window, including across relaunches.
+    @SceneStorage("editorMode") private var editorMode = EditorMode.edit
 
     var body: some View {
         NavigationSplitView {
             FilesSidebar(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
-            NotePane(selection: model.selection)
+            NotePane(selection: model.selection, mode: editorMode)
+                .toolbar {
+                    if model.selection?.noteID != nil {
+                        ToolbarItem {
+                            Picker("View", selection: $editorMode) {
+                                ForEach(EditorMode.allCases) { mode in
+                                    Label { Text(mode.title) } icon: { Image(systemName: mode.systemImage) }
+                                        .help(Text(mode.title))
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+                }
         }
         .focusedSceneValue(\.windowModel, model)
+        .focusedSceneValue(\.editorMode, $editorMode)
     }
 }
 

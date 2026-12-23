@@ -7,6 +7,7 @@ import WebKit
 /// One web view per window; switching notes reloads the editor's document, not the page.
 struct MarkdownEditorView: NSViewRepresentable {
     let model: NoteEditorModel
+    var mode: EditorMode
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
@@ -30,7 +31,9 @@ struct MarkdownEditorView: NSViewRepresentable {
         return webView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {}
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.setMode(mode)
+    }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "breve")
@@ -43,6 +46,9 @@ struct MarkdownEditorView: NSViewRepresentable {
         weak var webView: WKWebView?
         private var isReady = false
         private var pendingLoad: (key: String, text: String)?
+        /// The mode the page should show; applied when the page is ready.
+        private var mode: EditorMode = .edit
+        private var appliedMode: EditorMode?
 
         init(model: NoteEditorModel) {
             self.model = model
@@ -66,6 +72,20 @@ struct MarkdownEditorView: NSViewRepresentable {
             }
         }
 
+        func setMode(_ mode: EditorMode) {
+            self.mode = mode
+            guard isReady, let webView, appliedMode != mode else { return }
+            appliedMode = mode
+            webView.callAsyncJavaScript(
+                "breve.setMode(mode)",
+                arguments: ["mode": mode.rawValue],
+                in: nil,
+                in: .page
+            ) { result in
+                if case .failure(let error) = result { reportIssue(error) }
+            }
+        }
+
         // MARK: JS → Swift
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -73,6 +93,8 @@ struct MarkdownEditorView: NSViewRepresentable {
             switch type {
             case "ready":
                 isReady = true
+                appliedMode = nil
+                setMode(mode)
                 // Attaching the bridge makes the model send its current note.
                 model.bridge = self
                 if let pendingLoad {

@@ -15,6 +15,7 @@ import SwiftUI
         }
         .commands {
             BreveCommands()
+            EditorModeCommands()
         }
     }
 }
@@ -35,6 +36,26 @@ struct BreveCommands: Commands {
             Divider()
             Button("New Window") { openWindow(id: "main") }
                 .keyboardShortcut("n", modifiers: [.command, .option])
+        }
+    }
+}
+
+/// View menu: switch between Edit, Split and Preview in the frontmost window.
+struct EditorModeCommands: Commands {
+    @FocusedValue(\.editorMode) private var mode
+
+    var body: some Commands {
+        CommandGroup(before: .sidebar) {
+            ForEach(EditorMode.allCases) { option in
+                Button {
+                    mode?.wrappedValue = option
+                } label: {
+                    Text(option.title)
+                }
+                .keyboardShortcut(option.shortcut, modifiers: [.command, .option])
+                .disabled(mode == nil)
+            }
+            Divider()
         }
     }
 }

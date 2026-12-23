@@ -4,13 +4,14 @@ import SwiftUI
 /// The detail column: the selected note in the editor, or a placeholder.
 struct NotePane: View {
     let selection: SidebarItem?
+    var mode: EditorMode = .edit
     @State private var editor = NoteEditorModel()
 
     var body: some View {
         Group {
             if selection?.noteRef != nil {
                 VStack(spacing: 0) {
-                    MarkdownEditorView(model: editor)
+                    MarkdownEditorView(model: editor, mode: mode)
                     Divider()
                     EditorStatusBar(stats: editor.stats)
                 }

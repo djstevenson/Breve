@@ -8,7 +8,9 @@
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.3",
-    "codemirror": "^6.0.2"
+    "codemirror": "^6.0.2",
+    "markdown-it": "^15.2.0",
+    "markdown-it-task-lists": "^2.1.1"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

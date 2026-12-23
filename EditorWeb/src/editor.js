@@ -1,6 +1,6 @@
 // Breve's Markdown editor: CodeMirror 6 in a WKWebView.
 //
-// Swift → JS: window.breve.load(noteID, text), window.breve.focus()
+// Swift → JS: window.breve.load(noteID, text), .focus(), .setMode("edit" | "split" | "preview")
 // JS → Swift (window.webkit.messageHandlers.breve.postMessage):
 //   { type: "ready" }
 //   { type: "changed", noteID, text }          at most once per animation frame; Swift
@@ -18,6 +18,13 @@ import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-markdown";
+import MarkdownIt from "markdown-it";
+import taskLists from "markdown-it-task-lists";
+
+// Preview renderer. `html: false` escapes raw HTML in notes, so nothing in a note can
+// run script or inject markup; markdown-it also refuses javascript: and similar links.
+const md = new MarkdownIt({ html: false, linkify: true, typographer: false })
+  .use(taskLists, { enabled: false });
 
 function post(message) {
   window.webkit?.messageHandlers?.breve?.postMessage(message);
@@ -71,6 +78,7 @@ const notifySwift = EditorView.updateListener.of((update) => {
   // docChanged here is a real edit.
   if (update.docChanged) {
     scheduleChange();
+    schedulePreview();
   }
   if (update.docChanged || update.selectionSet) {
     postSelection(update.state);
@@ -120,10 +128,47 @@ function extensions() {
   ];
 }
 
+// MARK: Preview
+
+const layout = document.getElementById("layout");
+const preview = document.getElementById("preview");
+let mode = "edit";
+let previewFrame = null;
+
+function previewVisible() {
+  return mode !== "edit";
+}
+
+function renderPreview() {
+  previewFrame = null;
+  if (!previewVisible()) return;
+  preview.innerHTML = md.render(view.state.doc.toString());
+}
+
+/** Re-renders at most once per frame, and only while the preview is showing. */
+function schedulePreview() {
+  if (!previewVisible() || previewFrame !== null) return;
+  previewFrame = requestAnimationFrame(renderPreview);
+}
+
+// In Split mode, keep the preview at the same relative position as the editor.
+let syncingScroll = false;
+function syncScroll(from, to) {
+  if (mode !== "split" || syncingScroll) return;
+  const range = from.scrollHeight - from.clientHeight;
+  const ratio = range > 0 ? from.scrollTop / range : 0;
+  syncingScroll = true;
+  to.scrollTop = ratio * (to.scrollHeight - to.clientHeight);
+  requestAnimationFrame(() => { syncingScroll = false; });
+}
+
 const view = new EditorView({
   state: EditorState.create({ doc: "", extensions: extensions() }),
   parent: document.getElementById("editor"),
 });
+
+view.scrollDOM.addEventListener("scroll", () => syncScroll(view.scrollDOM, preview));
+preview.addEventListener("scroll", () => syncScroll(preview, view.scrollDOM));
 
 window.breve = {
   /** Shows a note. Resets undo history so undo can't cross into the previous note. */
@@ -134,9 +179,22 @@ window.breve = {
     // setState doesn't run update listeners, so report the initial position and word count.
     postSelection(view.state);
     view.scrollDOM.scrollTop = 0;
+    preview.scrollTop = 0;
+    renderPreview();
   },
   focus() {
-    view.focus();
+    if (mode !== "preview") view.focus();
+  },
+  /** Shows the editor, the preview, or both side by side. The editor keeps its state. */
+  setMode(newMode) {
+    if (!["edit", "split", "preview"].includes(newMode)) return;
+    mode = newMode;
+    layout.className = `mode-${mode}`;
+    renderPreview();
+    if (mode !== "preview") {
+      view.requestMeasure();
+      view.focus();
+    }
   },
 };
 
