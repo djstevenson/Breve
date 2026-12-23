@@ -34,5 +34,8 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Ask before adding dependencies
 - Tests: `swift test --package-path BreveCore` (Xcode's ⌘U doesn't run
   local package tests)
-- Done: core, Mac UI, exact/regex search, Apple Notes import.
-  Next milestone not chosen yet. No sync yet.
+- Done: core, Mac UI, exact/regex search, Apple Notes import, tags
+  (inspector + Tags sidebar), multi-select. Next: revision history, then
+  Quick Open, then sync. No sync yet.
+- Each feature goes on its own branch (feature/…); the user merges to main
+  via a GitHub PR.

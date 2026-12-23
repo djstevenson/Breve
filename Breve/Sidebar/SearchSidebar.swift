@@ -144,9 +144,9 @@ struct SearchSidebar: View {
     }
 }
 
-/// A compact empty state that sits under the search field. (`ContentUnavailableView` wants to
-/// fill the available height, which either centres it or, when constrained, grows the window.)
-private struct SidebarEmptyState: View {
+/// A compact empty state that sits at the top of a sidebar list. (`ContentUnavailableView` wants
+/// to fill the available height, which either centres it or, when constrained, grows the window.)
+struct SidebarEmptyState: View {
     let title: LocalizedStringKey
     let systemImage: String
     let description: Text
