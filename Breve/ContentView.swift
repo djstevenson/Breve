@@ -64,6 +64,7 @@ private struct Sidebar: View {
             Picker("Sidebar", selection: $model.sidebarMode) {
                 Label("Files", systemImage: "folder").tag(WindowModel.SidebarMode.files)
                 Label("Search", systemImage: "magnifyingglass").tag(WindowModel.SidebarMode.search)
+                Label("Tags", systemImage: "tag").tag(WindowModel.SidebarMode.tags)
             }
             .pickerStyle(.segmented)
             .labelStyle(.iconOnly)
@@ -73,6 +74,7 @@ private struct Sidebar: View {
             switch model.sidebarMode {
             case .files: FilesSidebar(model: model)
             case .search: SearchSidebar(model: model)
+            case .tags: TagsSidebar(model: model)
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)

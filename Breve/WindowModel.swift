@@ -44,6 +44,8 @@ final class WindowModel {
     var isImportingFromNotes = false
     /// Incremented to ask the inspector's tag field to take focus (Note › Add Tag…).
     private(set) var tagFocusRequest = 0
+    /// Tags expanded in the Tags sidebar (by `MergedTag.id`), kept while switching modes.
+    var expandedTags: Set<String> = []
     /// Incremented to ask the search field to take keyboard focus (Find in Notes, ⇧⌘F).
     private(set) var searchFocusRequest = 0
 
@@ -59,6 +61,7 @@ final class WindowModel {
     enum SidebarMode: String, CaseIterable, Identifiable {
         case files
         case search
+        case tags
         var id: Self { self }
     }
 
@@ -141,6 +144,43 @@ final class WindowModel {
     /// Note › Add Tag…: the window shows the inspector and focuses its tag field.
     func requestAddTag() {
         tagFocusRequest += 1
+    }
+
+    /// Renames a tag in both stores. Renaming to an existing tag's name merges them.
+    func renameTag(_ name: String, to newName: String) {
+        guard Tag.normalizedName(newName) != nil else { return }
+        withErrorReporting {
+            for store in StoreKind.allCases {
+                try databases[store].write { db in try Tag.rename(name, to: newName, db: db) }
+            }
+        }
+        // Keep the tag expanded under its new name.
+        if expandedTags.remove(name.lowercased()) != nil, let newName = Tag.normalizedName(newName) {
+            expandedTags.insert(newName.lowercased())
+        }
+    }
+
+    /// Deletes a tag from both stores. Notes are kept; they just lose the tag.
+    func deleteTag(_ name: String) {
+        withErrorReporting {
+            for store in StoreKind.allCases {
+                try databases[store].write { db in try Tag.delete(named: name, db: db) }
+            }
+        }
+        expandedTags.remove(name.lowercased())
+    }
+
+    /// Removes a tag from some notes, in whichever stores they're in.
+    func removeTag(_ name: String, from notes: Set<NoteRef>) {
+        withErrorReporting {
+            for store in StoreKind.allCases {
+                let ids = notes.filter { $0.store == store }.map(\.id)
+                guard !ids.isEmpty else { continue }
+                try databases[store].write { db in
+                    for id in ids { try Note.removeTag(named: name, from: id, db: db) }
+                }
+            }
+        }
     }
 
     // MARK: Importing

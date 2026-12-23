@@ -119,11 +119,20 @@ sidebar and the note pane.
   - **Files:** a tree of folders *and* notes, with two top-level sections,
     "iCloud" and "On This Mac". Notes are titled by their first heading.
   - **Search:** results grouped by note, with matching lines shown
-  - **Tags:** each tag, with its notes beneath it
+  - **Tags:** each tag (merged across both stores by name, ignoring case) with
+    its note count, expanding to show its notes. Right-click a tag to rename
+    it (renaming onto an existing name merges them) or delete it everywhere;
+    right-click a note to add a tag or remove that one.
+- **Multi-select:** ⌘-click and ⇧-click in Files, Words search results and
+  Tags. Trash, move, Add Tag… (⌃⌘T) and the inspector act on every selected
+  note; the note pane shows how many items are selected.
 - **Note pane:** CodeMirror editor with an Edit / Split / Preview switch, and
   a small status bar (word count, cursor position, later the sync state)
-- **Inspector** (`.inspector`, hideable, on the right): tags, folder, dates,
-  sync status, revision history with restore
+- **Inspector** (`.inspector`, hideable, ⌥⌘0, on the right): tags as an
+  `NSTokenField` with autocomplete, location, dates; later sync status and
+  revision history with restore. With several notes selected it shows the
+  tags they all share (adding or removing a token applies to all) and the
+  tags only some have, with buttons to add to all or remove from all.
 - **Quick Open (⌘P)** to jump to a note by fuzzy title, and a **command
   palette (⌘⇧P)**
 - **Open in New Tab/Window** using native macOS window tabs; no custom tabs
@@ -137,8 +146,9 @@ sidebar and the note pane.
    the CodeMirror bridge, autosave, Edit/Split/Preview, sidebar Search mode
 2b. **Search and import** (done): exact and regex search, Import from Apple
    Notes
-3. **Organization:** tags (Tags mode + inspector), revision history in the
-   inspector, Quick Open, command palette
+3. **Organization:** tags (inspector, Tags mode) and multi-select (done);
+   next: revision history in the inspector, then Quick Open. The command
+   palette is deferred until after sync.
 4. **Sync:** iCloud through SyncEngine, moving between roots, attachments
    synced as assets
 5. **Rich content:** attachments and images in the editor, table
