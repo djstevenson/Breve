@@ -1,0 +1,136 @@
+import BreveCore
+import SwiftUI
+import WebKit
+
+/// The CodeMirror editor (`Editor/editor.html` + `editor.js`) in a `WKWebView`.
+///
+/// One web view per window; switching notes reloads the editor's document, not the page.
+struct MarkdownEditorView: NSViewRepresentable {
+    let model: NoteEditorModel
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        // The handler is wrapped weakly: WKUserContentController retains its handlers.
+        configuration.userContentController.add(WeakMessageHandler(context.coordinator), name: "breve")
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
+        #if DEBUG
+            webView.isInspectable = true
+        #endif
+        context.coordinator.webView = webView
+
+        // Bundle(for:) rather than Bundle.main, which is Xcode's agent in previews.
+        if let page = Bundle(for: Coordinator.self).url(forResource: "editor", withExtension: "html") {
+            webView.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+        } else {
+            reportIssue("editor.html is missing from the app bundle")
+        }
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {}
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "breve")
+    }
+
+    // MARK: - Coordinator
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, EditorBridge {
+        let model: NoteEditorModel
+        weak var webView: WKWebView?
+        private var isReady = false
+        private var pendingLoad: (key: String, text: String)?
+
+        init(model: NoteEditorModel) {
+            self.model = model
+        }
+
+        // MARK: Swift → JS
+
+        func load(key: String, text: String) {
+            guard isReady, let webView else {
+                pendingLoad = (key, text)
+                return
+            }
+            // Arguments are passed as values, never spliced into the script source.
+            webView.callAsyncJavaScript(
+                "breve.load(noteID, text); breve.focus();",
+                arguments: ["noteID": key, "text": text],
+                in: nil,
+                in: .page
+            ) { result in
+                if case .failure(let error) = result { reportIssue(error) }
+            }
+        }
+
+        // MARK: JS → Swift
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+            switch type {
+            case "ready":
+                isReady = true
+                // Attaching the bridge makes the model send its current note.
+                model.bridge = self
+                if let pendingLoad {
+                    self.pendingLoad = nil
+                    load(key: pendingLoad.key, text: pendingLoad.text)
+                }
+            case "changed":
+                if let key = body["noteID"] as? String, let text = body["text"] as? String {
+                    model.editorDidChange(key: key, text: text)
+                }
+            case "selection":
+                model.editorSelectionDidChange(
+                    .init(
+                        line: body["line"] as? Int ?? 1,
+                        column: body["column"] as? Int ?? 1,
+                        words: body["words"] as? Int ?? 0
+                    )
+                )
+            case "log":
+                print("[editor] \(body["level"] ?? "log"): \(body["message"] ?? "")")
+            default:
+                break
+            }
+        }
+
+        // MARK: Navigation
+
+        /// Only the bundled editor page may load in the web view; anything else (e.g. a link
+        /// dropped into the editor) opens in the default browser.
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor action: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            guard let url = action.request.url else { return .cancel }
+            if url.isFileURL, url.lastPathComponent == "editor.html" { return .allow }
+            if ["http", "https", "mailto"].contains(url.scheme) {
+                NSWorkspace.shared.open(url)
+            }
+            return .cancel
+        }
+
+        /// If the web content process crashes, reload the page; "ready" then restores the note.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            isReady = false
+            webView.reload()
+        }
+    }
+}
+
+/// Forwards script messages to a handler without retaining it.
+private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
+    }
+}

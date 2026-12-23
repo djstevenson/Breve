@@ -62,6 +62,12 @@
 ## Editor
 - CodeMirror 6, `@codemirror/lang-markdown` with GFM, bundled with esbuild
   into one JS file that ships as an app resource
+- The sandboxed app needs the Outgoing Connections (Client) entitlement
+  (`ENABLE_OUTGOING_NETWORK_CONNECTIONS`): without it WKWebView's content
+  process is killed at launch, even for local pages.
+- Editor JS posts every change (at most once per frame); Swift keeps the
+  latest text and saves after 300 ms idle, so switching notes, closing or
+  quitting saves synchronously.
 - Swift ↔ JS bridge over `WKScriptMessageHandler` with JSON messages
   (`load`, `changed`, `selection`, `command`). Saves are debounced on the
   Swift side.

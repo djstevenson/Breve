@@ -1,74 +1,62 @@
 import BreveCore
-import SQLiteData
 import SwiftUI
 
-/// The detail column: the selected note, or a placeholder.
+/// The detail column: the selected note in the editor, or a placeholder.
 struct NotePane: View {
     let selection: SidebarItem?
+    @State private var editor = NoteEditorModel()
 
     var body: some View {
-        if let selection, let noteID = selection.noteID {
-            PlainNoteEditor(store: selection.store, noteID: noteID)
-                // A new identity per note resets the editor's state when the selection changes.
-                .id(selection)
-        } else {
-            ContentUnavailableView("No Note Selected", systemImage: "doc.text")
+        Group {
+            if selection?.noteRef != nil {
+                VStack(spacing: 0) {
+                    MarkdownEditorView(model: editor)
+                    Divider()
+                    EditorStatusBar(stats: editor.stats)
+                }
+            } else {
+                ContentUnavailableView("No Note Selected", systemImage: "doc.text")
+            }
         }
+        .onChange(of: selection?.noteRef, initial: true) { _, note in
+            editor.open(note)
+        }
+        // The window is closing: save and revision whatever was being edited.
+        .onDisappear { editor.finishEditing() }
     }
 }
 
-/// A temporary plain-text editor, replaced by CodeMirror in phase 3.
-///
-/// Loads the body once, then saves edits after a short pause in typing and when the
-/// view goes away (e.g. switching notes).
-private struct PlainNoteEditor: View {
-    let store: StoreKind
-    let noteID: Note.ID
-
-    @State private var text = ""
-    @State private var isLoaded = false
-    @Dependency(\.breveDatabases) private var databases
-
-    /// How long typing must pause before the body is saved.
-    private static let saveDelay = Duration.milliseconds(500)
+/// Word count and cursor position under the editor.
+private struct EditorStatusBar: View {
+    let stats: NoteEditorModel.Stats
 
     var body: some View {
-        TextEditor(text: $text)
-            .font(.body.monospaced())
-            .scrollContentBackground(.hidden)
-            .padding(.horizontal, 8)
-            .disabled(!isLoaded)
-            .task { await load() }
-            .task(id: text) {
-                guard isLoaded else { return }
-                // Cancelled (and restarted) by every keystroke; only saves once typing pauses.
-                try? await Task.sleep(for: Self.saveDelay)
-                guard !Task.isCancelled else { return }
-                await save()
-            }
-            .onDisappear {
-                guard isLoaded else { return }
-                let text = text
-                Task { await save(text) }
-            }
-    }
-
-    private func load() async {
-        await withErrorReporting {
-            let body = try await databases[store].read { [noteID] db in
-                try Note.find(noteID).select(\.body).fetchOne(db)
-            }
-            text = body ?? ""
-            isLoaded = true
+        HStack(spacing: 16) {
+            Spacer()
+            Text("^[\(stats.words) word](inflect: true)")
+            Text("Ln \(stats.line), Col \(stats.column)")
         }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
+}
 
-    private func save(_ body: String? = nil) async {
-        let body = body ?? text
-        await withErrorReporting {
-            try await databases[store].write { [noteID] db in
-                try Note.updateBody(noteID, to: body, db: db)
+#Preview(traits: .dependencies { try $0.bootstrapDatabase() }) {
+    @Previewable @State var selection: SidebarItem?
+    NotePane(selection: selection)
+        .frame(width: 640, height: 420)
+        .task {
+            @Dependency(\.breveDatabases) var databases
+            let note = try? databases.synced.write { db in
+                try Note.create(
+                    in: nil,
+                    body: "# Preview note\n\nSome **Markdown** with a [link](https://example.com).\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n- [ ] task",
+                    db: db
+                )
             }
+            selection = note.map { SidebarItem(store: .iCloud, node: .note($0.id)) }
         }
-    }
 }

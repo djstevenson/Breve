@@ -1,0 +1,28 @@
+/* Follows the app's light/dark appearance using macOS system colors. */
+:root {
+  color-scheme: light dark;
+  --breve-text: -apple-system-label;
+  --breve-background: -apple-system-text-background;
+  --breve-active-line: color-mix(in srgb, -apple-system-label 4%, transparent);
+  --breve-selection: -apple-system-selected-text-background;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--breve-background);
+  color: var(--breve-text);
+}
+
+#editor {
+  height: 100%;
+}
+
+.cm-editor .cm-activeLine {
+  background: var(--breve-active-line);
+}
+
+.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused .cm-selectionBackground {
+  background: var(--breve-selection) !important;
+}
