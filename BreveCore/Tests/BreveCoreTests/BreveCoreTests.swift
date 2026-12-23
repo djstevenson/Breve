@@ -704,3 +704,94 @@ extension TreeNode {
     #expect(titles == ["Kept"])
   }
 }
+
+@Suite struct SyncSafetyMigrationTests {
+  @Test func deletingAFolderKeepsItsNotes() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let folder = try Folder.create(named: "Old", in: nil, db: db)
+      let note = try Note.create(in: folder.id, body: "# Keep me", db: db)
+      try Folder.find(folder.id).delete().execute(db)
+      let kept = try #require(try Note.find(note.id).fetchOne(db))
+      #expect(kept.folderID == nil)
+      #expect(kept.body == "# Keep me")
+    }
+  }
+
+  @Test func rebuildKeepsExistingData() throws {
+    let database = try DatabaseQueue(configuration: {
+      var configuration = Configuration()
+      configuration.foreignKeysEnabled = true
+      return configuration
+    }())
+    // A database as it was before the rebuild, with some data in it.
+    try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
+    try database.write { db in try installTriggers(db) }
+    let (folderID, noteID) = try database.write { db in
+      let folder = try Folder.create(named: "Recipes", in: nil, db: db)
+      let note = try Note.create(in: folder.id, body: "# Pancakes\n\nflour and eggs", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
+      try Note.addTag(named: "breakfast", to: note.id, db: db)
+      return (folder.id, note.id)
+    }
+
+    try DatabaseMigrator.breve.migrate(database)
+    // Temporary triggers referencing the old table are dropped with it; reinstall, as
+    // `openBreveDatabase` does after migrating.
+    try database.write { db in try installTriggers(db) }
+
+    try database.write { db in
+      let note = try #require(try Note.find(noteID).fetchOne(db))
+      #expect(note.folderID == folderID)
+      #expect(note.title == "Pancakes")
+      #expect(try RevisionSummary.history(of: noteID).fetchAll(db).count == 1)
+      #expect(try Note.tagNames(of: noteID, db: db) == ["breakfast"])
+      #expect(try db.foreignKeyViolations().map { _ in 1 }.isEmpty)
+      // Search still finds it, and the triggers still keep the indexes current.
+      try Note.updateBody(noteID, to: "# Pancakes\n\nflour, eggs and buttermilk", db: db)
+    }
+    let words = try database.read { db in try Search.plain("buttermilk", store: .iCloud, db: db) }
+    #expect(words.map(\.noteID) == [noteID])
+  }
+}
+
+@Suite struct BackupTests {
+  @Test func copyContainsTheNotes() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Note.create(in: nil, body: "# Backed up", db: db) }
+    let directory = URL.temporaryDirectory.appending(path: "BreveBackupTests-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    let first = try Backup.copy(of: database, named: "synced", to: directory, now: now)
+    let second = try Backup.copy(of: database, named: "synced", to: directory, now: now)
+    #expect(first != second)  // same second: doesn't overwrite
+
+    let copy = try DatabaseQueue(path: first.path(percentEncoded: false))
+    let titles = try copy.read { db in try Note.all.fetchAll(db).map(\.title) }
+    #expect(titles == ["Backed up"])
+  }
+}
+
+@Suite struct MigrationBackupTests {
+  @Test func backsUpAnExistingFileBeforeMigrating() throws {
+    let directory = URL.temporaryDirectory.appending(path: "BreveMigrationBackup-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let backups = directory.appending(path: "Backups")
+    let database = try DatabaseQueue(path: directory.appending(path: "synced.sqlite").path(percentEncoded: false))
+    // An older database with a note in it.
+    try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
+    try database.write { db in _ = try Note.create(in: nil, body: "# Old", db: db) }
+
+    try migrateBreveDatabase(database, backupName: "synced", backupDirectory: backups)
+    let copies = try FileManager.default.contentsOfDirectory(atPath: backups.path(percentEncoded: false))
+    #expect(copies.count == 1)
+    #expect(copies.first?.hasPrefix("synced-before-update-") == true)
+
+    // Migrating an up-to-date database makes no more copies.
+    try migrateBreveDatabase(database, backupName: "synced", backupDirectory: backups)
+    let after = try FileManager.default.contentsOfDirectory(atPath: backups.path(percentEncoded: false))
+    #expect(after.count == 1)
+  }
+}

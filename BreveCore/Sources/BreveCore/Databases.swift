@@ -44,11 +44,29 @@ public func openBreveDatabase(at url: URL?) throws -> any DatabaseWriter {
     } else {
       try DatabaseQueue(configuration: configuration)
     }
-  try DatabaseMigrator.breve.migrate(database)
+  try migrateBreveDatabase(database, backupName: url?.deletingPathExtension().lastPathComponent, backupDirectory: url.map(backupDirectory(for:)))
   // Temporary triggers live on the connection that creates them. All writes go through the
   // writer connection, so installing them once here covers every write.
   try database.write { db in try installTriggers(db) }
   return database
+}
+
+/// Where copies of the database at `url` go: a Backups folder next to it.
+func backupDirectory(for url: URL) -> URL {
+  url.deletingLastPathComponent().appending(path: "Backups", directoryHint: .isDirectory)
+}
+
+/// Migrates a Breve database. If it already has data and a migration is pending, a copy is
+/// first saved to `backupDirectory` as `<backupName>-before-update-<timestamp>.sqlite`.
+func migrateBreveDatabase(_ database: any DatabaseWriter, backupName: String?, backupDirectory: URL?) throws {
+  let migrator = DatabaseMigrator.breve
+  if let backupName, let backupDirectory {
+    let completed = try database.read { db in try migrator.completedMigrations(db) }
+    if !completed.isEmpty, completed.count < migrator.migrations.count {
+      try Backup.copy(of: database, named: backupName + "-before-update", to: backupDirectory)
+    }
+  }
+  try migrator.migrate(database)
 }
 
 /// Keeps the `noteTexts` and `noteTrigrams` full-text indexes in step with `notes`.
