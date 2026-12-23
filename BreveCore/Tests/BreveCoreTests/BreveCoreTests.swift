@@ -43,6 +43,14 @@ func makeDatabase() throws -> any DatabaseWriter {
     ("#\n## \nActual title", "Actual title"),
     ("#hashtag is not a heading", "#hashtag is not a heading"),
     ("####### seven hashes", "####### seven hashes"),
+    ("**Bold title**\nBody", "Bold title"),
+    ("***Bold italic***", "Bold italic"),
+    ("# *Emphasised heading*", "Emphasised heading"),
+    ("**Bold** then plain", "**Bold** then plain"),
+    ("**a** and **b**", "**a** and **b**"),
+    ("\\# Escaped hash", "# Escaped hash"),
+    ("1\\. Not a list", "1. Not a list"),
+    ("\\*not emphasis\\*", "*not emphasis*"),
   ])
   func derivesTitle(body: String, expected: String) {
     #expect(deriveTitle(from: body) == expected)
