@@ -5,6 +5,8 @@ import SwiftUI
 struct NotePane: View {
     let selection: SidebarItem?
     var mode: EditorMode = .edit
+    /// A search match to select in the editor.
+    var reveal: EditorReveal?
     @State private var editor = NoteEditorModel()
 
     var body: some View {
@@ -21,6 +23,9 @@ struct NotePane: View {
         }
         .onChange(of: selection?.noteRef, initial: true) { _, note in
             editor.open(note)
+        }
+        .onChange(of: reveal) { _, reveal in
+            if let reveal { editor.reveal(reveal) }
         }
         // The window is closing: save and revision whatever was being edited.
         .onDisappear { editor.finishEditing() }

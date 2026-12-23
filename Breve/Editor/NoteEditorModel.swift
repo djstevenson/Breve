@@ -32,9 +32,21 @@ extension SidebarItem {
     var noteRef: NoteRef? { noteID.map { NoteRef(store: store, id: $0) } }
 }
 
+/// A request to select text in a note: a search match, chosen in the sidebar.
+struct EditorReveal: Equatable {
+    var note: NoteRef
+    /// 1-based line number.
+    var line: Int
+    /// UTF-16 offsets within the line.
+    var columns: Range<Int>
+    /// Distinguishes repeated requests for the same match.
+    var id = UUID()
+}
+
 /// What the model needs from the editor view.
 protocol EditorBridge: AnyObject {
     func load(key: String, text: String)
+    func reveal(key: String, line: Int, columns: Range<Int>)
 }
 
 /// Loads, saves and revisions the note shown in a window's editor.
@@ -65,6 +77,8 @@ final class NoteEditorModel {
     /// Notes edited since their last revision was recorded.
     @ObservationIgnored private var needsRevision: Set<NoteRef> = []
     @ObservationIgnored private var loadedText: String?
+    /// A match to select once its note is showing in the editor.
+    @ObservationIgnored private var pendingReveal: EditorReveal?
     @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
 
     /// How long typing must pause before the text is saved.
@@ -114,6 +128,19 @@ final class NoteEditorModel {
     private func sendCurrentNote() {
         guard let note, let loadedText else { return }
         bridge?.load(key: note.editorKey, text: loadedText)
+        applyReveal()
+    }
+
+    /// Selects a match in `reveal.note`, now if it's showing, or once it has loaded.
+    func reveal(_ reveal: EditorReveal) {
+        pendingReveal = reveal
+        applyReveal()
+    }
+
+    private func applyReveal() {
+        guard let reveal = pendingReveal, reveal.note == note, loadedText != nil, let bridge else { return }
+        pendingReveal = nil
+        bridge.reveal(key: reveal.note.editorKey, line: reveal.line, columns: reveal.columns)
     }
 
     // MARK: Messages from the editor

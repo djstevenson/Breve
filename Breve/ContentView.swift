@@ -12,7 +12,7 @@ struct ContentView: View {
             Sidebar(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
-            NotePane(selection: model.selection, mode: editorMode)
+            NotePane(selection: model.selection, mode: editorMode, reveal: model.revealRequest)
                 .toolbar {
                     if model.selection?.noteID != nil {
                         ToolbarItem {
@@ -52,6 +52,7 @@ private struct Sidebar: View {
             case .search: SearchSidebar(model: model)
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 

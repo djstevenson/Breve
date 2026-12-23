@@ -1,6 +1,7 @@
 // Breve's Markdown editor: CodeMirror 6 in a WKWebView.
 //
-// Swift → JS: window.breve.load(noteID, text), .focus(), .setMode("edit" | "split" | "preview")
+// Swift → JS: window.breve.load(noteID, text), .focus(), .setMode("edit" | "split" | "preview"),
+//   .reveal(noteID, line, from, to)
 // JS → Swift (window.webkit.messageHandlers.breve.postMessage):
 //   { type: "ready" }
 //   { type: "changed", noteID, text }          at most once per animation frame; Swift
@@ -184,6 +185,21 @@ window.breve = {
   },
   focus() {
     if (mode !== "preview") view.focus();
+  },
+  /**
+   * Selects a search match: `line` is 1-based, `from`/`to` are UTF-16 offsets in the line.
+   * Ignored if a different note is showing.
+   */
+  reveal(noteID, line, from, to) {
+    if (noteID !== currentNoteID) return;
+    const doc = view.state.doc;
+    const target = doc.line(Math.min(Math.max(line, 1), doc.lines));
+    const anchor = target.from + Math.min(from, target.length);
+    const head = target.from + Math.min(to, target.length);
+    view.dispatch({
+      selection: { anchor, head },
+      effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+    });
   },
   /** Shows the editor, the preview, or both side by side. The editor keeps its state. */
   setMode(newMode) {

@@ -17,7 +17,17 @@ final class WindowModel {
     /// Which list the sidebar shows.
     var sidebarMode = SidebarMode.files
     var searchText = ""
+    var searchMode = SearchMode.words
+    /// Match Case, for Exact and Regex searches.
+    var matchCase = false
+    /// Results of a Words search.
     private(set) var searchResults: [SearchHit] = []
+    /// Results of an Exact or Regex search.
+    private(set) var lineResults: [NoteMatches] = []
+    /// Why the search couldn't run (an invalid regex).
+    private(set) var searchError: String?
+    /// A match to select in the editor, set when a search result line is chosen.
+    private(set) var revealRequest: EditorReveal?
     /// Incremented to ask the search field to take keyboard focus (Find in Notes, ⇧⌘F).
     private(set) var searchFocusRequest = 0
 
@@ -36,6 +46,22 @@ final class WindowModel {
         var id: Self { self }
     }
 
+    enum SearchMode: String, CaseIterable, Identifiable {
+        case words
+        case exact
+        case regex
+        var id: Self { self }
+    }
+
+    /// Everything that determines a search's results; searching restarts when it changes.
+    struct SearchKey: Hashable {
+        var text: String
+        var mode: SearchMode
+        var matchCase: Bool
+    }
+
+    var searchKey: SearchKey { SearchKey(text: searchText, mode: searchMode, matchCase: matchCase) }
+
     // MARK: Searching
 
     /// Switches the sidebar to Search and focuses the search field.
@@ -44,19 +70,53 @@ final class WindowModel {
         searchFocusRequest += 1
     }
 
-    /// Runs a plain-text search of both stores for `searchText`.
+    /// Whether there is anything to search for. Exact and Regex searches may be just spaces.
+    var hasSearchText: Bool {
+        searchMode == .words ? !searchText.trimmingCharacters(in: .whitespaces).isEmpty : !searchText.isEmpty
+    }
+
+    /// Searches both stores for `searchText` in the current mode.
     func search() async {
-        let query = searchText
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else {
+        let key = searchKey
+        searchError = nil
+        guard hasSearchText else {
             searchResults = []
+            lineResults = []
             return
         }
         do {
-            let results = try await Search.plain(query, in: databases)
-            // Ignore results for a query the user has already changed.
-            if query == searchText { searchResults = results }
+            switch key.mode {
+            case .words:
+                let results = try await Search.plain(key.text, in: databases)
+                // Ignore results for a search the user has already changed.
+                guard key == searchKey else { return }
+                searchResults = results
+            case .exact, .regex:
+                let query = LineQuery(key.text, kind: key.mode == .exact ? .exact : .regex, matchCase: key.matchCase)
+                let results = try await Search.lines(query, in: databases)
+                guard key == searchKey else { return }
+                lineResults = results
+            }
+        } catch is CancellationError {
+            // A newer search replaced this one.
+        } catch let error as SearchError {
+            guard key == searchKey else { return }
+            lineResults = []
+            searchError = error.localizedDescription
         } catch {
             reportIssue(error)
+        }
+    }
+
+    /// Opens a note from Exact/Regex results, selecting the match on `line` if given.
+    func openMatch(in note: NoteMatches, line: LineMatch?) {
+        selection = SidebarItem(store: note.store, node: .note(note.noteID))
+        if let line {
+            revealRequest = EditorReveal(
+                note: NoteRef(store: note.store, id: note.noteID),
+                line: line.line,
+                columns: line.firstMatch
+            )
         }
     }
 

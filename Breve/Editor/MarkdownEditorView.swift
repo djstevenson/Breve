@@ -72,6 +72,18 @@ struct MarkdownEditorView: NSViewRepresentable {
             }
         }
 
+        func reveal(key: String, line: Int, columns: Range<Int>) {
+            guard isReady, let webView else { return }
+            webView.callAsyncJavaScript(
+                "breve.reveal(noteID, line, from, to)",
+                arguments: ["noteID": key, "line": line, "from": columns.lowerBound, "to": columns.upperBound],
+                in: nil,
+                in: .page
+            ) { result in
+                if case .failure(let error) = result { reportIssue(error) }
+            }
+        }
+
         func setMode(_ mode: EditorMode) {
             self.mode = mode
             guard isReady, let webView, appliedMode != mode else { return }
