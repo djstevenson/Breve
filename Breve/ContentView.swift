@@ -9,7 +9,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            FilesSidebar(model: model)
+            Sidebar(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260)
         } detail: {
             NotePane(selection: model.selection, mode: editorMode)
@@ -29,6 +29,29 @@ struct ContentView: View {
         }
         .focusedSceneValue(\.windowModel, model)
         .focusedSceneValue(\.editorMode, $editorMode)
+    }
+}
+
+/// The sidebar: a Files / Search switcher above the selected list.
+private struct Sidebar: View {
+    @Bindable var model: WindowModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Picker("Sidebar", selection: $model.sidebarMode) {
+                Label("Files", systemImage: "folder").tag(WindowModel.SidebarMode.files)
+                Label("Search", systemImage: "magnifyingglass").tag(WindowModel.SidebarMode.search)
+            }
+            .pickerStyle(.segmented)
+            .labelStyle(.iconOnly)
+            .labelsHidden()
+            .padding(.horizontal, 10)
+
+            switch model.sidebarMode {
+            case .files: FilesSidebar(model: model)
+            case .search: SearchSidebar(model: model)
+            }
+        }
     }
 }
 

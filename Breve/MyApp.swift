@@ -37,6 +37,11 @@ struct BreveCommands: Commands {
             Button("New Window") { openWindow(id: "main") }
                 .keyboardShortcut("n", modifiers: [.command, .option])
         }
+        CommandGroup(after: .textEditing) {
+            Button("Find in Notes…") { model?.showSearch() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(model == nil)
+        }
     }
 }
 

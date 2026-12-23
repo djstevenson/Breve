@@ -14,6 +14,13 @@ final class WindowModel {
     /// A folder to start renaming inline in the sidebar (e.g. right after New Folder).
     var renameRequest: RenameRequest?
 
+    /// Which list the sidebar shows.
+    var sidebarMode = SidebarMode.files
+    var searchText = ""
+    private(set) var searchResults: [SearchHit] = []
+    /// Incremented to ask the search field to take keyboard focus (Find in Notes, ⇧⌘F).
+    private(set) var searchFocusRequest = 0
+
     @ObservationIgnored @Dependency(\.breveDatabases) private var databases
 
     struct RenameRequest: Identifiable {
@@ -21,6 +28,36 @@ final class WindowModel {
         let folderID: Folder.ID
         var name: String
         var id: Folder.ID { folderID }
+    }
+
+    enum SidebarMode: String, CaseIterable, Identifiable {
+        case files
+        case search
+        var id: Self { self }
+    }
+
+    // MARK: Searching
+
+    /// Switches the sidebar to Search and focuses the search field.
+    func showSearch() {
+        sidebarMode = .search
+        searchFocusRequest += 1
+    }
+
+    /// Runs a plain-text search of both stores for `searchText`.
+    func search() async {
+        let query = searchText
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else {
+            searchResults = []
+            return
+        }
+        do {
+            let results = try await Search.plain(query, in: databases)
+            // Ignore results for a query the user has already changed.
+            if query == searchText { searchResults = results }
+        } catch {
+            reportIssue(error)
+        }
     }
 
     // MARK: Creating
