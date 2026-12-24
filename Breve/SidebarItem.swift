@@ -52,6 +52,14 @@ extension StoreKind {
         }
     }
 
+    /// The other store: where "Move to …" sends items.
+    var other: StoreKind {
+        switch self {
+        case .iCloud: .local
+        case .local: .iCloud
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .iCloud: "icloud"

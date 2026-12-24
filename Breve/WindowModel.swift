@@ -288,14 +288,19 @@ final class WindowModel {
 
     // MARK: Moving
 
-    /// Moves dragged items into `folderID` (`nil` = top level) of `store`.
+    /// Moves dragged items into `folderID` (`nil` = top level) of `store`, which may be the
+    /// other store (see `transfer`).
     ///
-    /// Returns `false` if nothing could be moved. Moving between stores is milestone 4,
-    /// and moving a folder into itself or a descendant is rejected.
+    /// Returns `false` if nothing could be moved. Moving a folder into itself or a descendant
+    /// is rejected.
     @discardableResult
     func move(_ dragStrings: [String], to folderID: Folder.ID?, in store: StoreKind) -> Bool {
         var movedAny = false
         let items = dragStrings.compactMap { SidebarItem(dragString: $0) }
+        let fromOtherStore = items.filter { $0.store != store }
+        if !fromOtherStore.isEmpty {
+            movedAny = transfer(fromOtherStore, to: store, into: folderID)
+        }
         for item in items where item.store == store {
             do {
                 try databases[store].write { db in
@@ -313,6 +318,49 @@ final class WindowModel {
         }
         return movedAny
     }
+
+    /// Context menu › Move to iCloud / Move to This Mac: moves items to the top level of the
+    /// other store.
+    func moveToOtherStore(_ items: Set<SidebarItem>) {
+        for store in StoreKind.allCases {
+            let fromStore = items.filter { $0.store == store }
+            if !fromStore.isEmpty { transfer(Array(fromStore), to: store.other, into: nil) }
+        }
+    }
+
+    /// Moves items from the other store into `folderID` of `store`: copied, then deleted from
+    /// where they were (`Transfer.move`). Moved items stay selected, in their new store.
+    @discardableResult
+    private func transfer(_ items: [SidebarItem], to store: StoreKind, into folderID: Folder.ID?) -> Bool {
+        let source = store.other
+        // Editors save any unsaved typing first, while the notes are still where they were.
+        NotificationCenter.default.post(name: .breveWillMoveNotes, object: nil)
+        let moved = withErrorReporting {
+            try Transfer.move(
+                notes: Set(items.filter { $0.store == source }.compactMap(\.noteID)),
+                folders: Set(items.filter { $0.store == source }.compactMap(\.folderID)),
+                from: databases[source],
+                to: databases[store],
+                into: folderID
+            )
+        }
+        guard let moved, !moved.notes.isEmpty || !moved.folders.isEmpty else { return false }
+        selectedItems = Set(selectedItems.map { item in
+            guard item.store == source else { return item }
+            switch item.node {
+            case .note(let id) where moved.notes.contains(id), .folder(let id) where moved.folders.contains(id):
+                return SidebarItem(store: store, node: item.node)
+            default:
+                return item
+            }
+        })
+        return true
+    }
+}
+
+extension Notification.Name {
+    /// Posted just before notes move between stores, so editors save unsaved typing first.
+    static let breveWillMoveNotes = Notification.Name("BreveWillMoveNotes")
 }
 
 // MARK: - Focused value

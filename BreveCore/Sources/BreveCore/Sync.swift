@@ -1,0 +1,79 @@
+import CloudKit
+import Foundation
+import SQLiteData
+
+// iCloud sync of synced.sqlite through SQLiteData's SyncEngine. local.sqlite never syncs, and
+// the FTS tables aren't listed, so they stay on each Mac (their triggers keep them current as
+// synced changes arrive).
+
+public enum BreveSync {
+  /// The CloudKit container (also in Breve.entitlements).
+  public static let containerIdentifier = "iCloud.com.ytfc.Breve"
+
+  /// Creates the sync engine for the synced database. Before the very first sync, a copy of
+  /// the database is saved to `backupDirectory`.
+  static func makeEngine(for database: any DatabaseWriter, backupDirectory: URL) throws -> SyncEngine {
+    try backUpBeforeFirstSync(database, to: backupDirectory)
+    return try SyncEngine(
+      for: database,
+      tables: Folder.self, Note.self, NoteRevision.self, Tag.self, NoteTag.self, Attachment.self,
+      containerIdentifier: containerIdentifier,
+      delegate: AccountChangeBackup(database: database, backupDirectory: backupDirectory)
+    )
+  }
+
+  /// Saves `synced-before-sync-<timestamp>.sqlite` unless one already exists.
+  static func backUpBeforeFirstSync(_ database: any DatabaseWriter, to directory: URL) throws {
+    let existing = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
+    guard !existing.contains(where: { $0.hasPrefix(firstSyncBackupName + "-") }) else { return }
+    try Backup.copy(of: database, named: firstSyncBackupName, to: directory)
+  }
+
+  static let firstSyncBackupName = "synced-before-sync"
+}
+
+/// When the iCloud account signs out or changes, the sync engine deletes the synced data on
+/// this Mac (it belongs to the old account and stays in iCloud). Keep a copy first, then let
+/// that happen as usual.
+final class AccountChangeBackup: SyncEngineDelegate {
+  let database: any DatabaseWriter
+  let backupDirectory: URL
+
+  init(database: any DatabaseWriter, backupDirectory: URL) {
+    self.database = database
+    self.backupDirectory = backupDirectory
+  }
+
+  func syncEngine(_ syncEngine: SyncEngine, accountChanged changeType: CKSyncEngine.Event.AccountChange.ChangeType) async {
+    switch changeType {
+    case .signIn:
+      break
+    case .signOut, .switchAccounts:
+      do {
+        try Backup.copy(of: database, named: "synced-before-account-change", to: backupDirectory)
+        try await syncEngine.deleteLocalData()
+      } catch {
+        // Without a backup, keep the data: it's better to have stale notes than none.
+        reportIssue(error)
+      }
+    @unknown default:
+      break
+    }
+  }
+}
+
+// MARK: - Dependency
+
+extension DependencyValues {
+  /// The sync engine for synced.sqlite, or `nil` in previews and tests (and if it couldn't
+  /// be created).
+  public var breveSyncEngine: SyncEngine? {
+    get { self[BreveSyncEngineKey.self] }
+    set { self[BreveSyncEngineKey.self] = newValue }
+  }
+}
+
+private enum BreveSyncEngineKey: DependencyKey {
+  static let liveValue: SyncEngine? = nil
+  static let testValue: SyncEngine? = nil
+}

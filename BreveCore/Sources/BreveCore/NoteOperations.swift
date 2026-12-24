@@ -52,6 +52,31 @@ extension Note {
       .execute(db)
   }
 
+  /// Saves an edit the user made starting from `base`, the text the editor last loaded or saved.
+  ///
+  /// If the note's text has changed since then (synced from another Mac, or saved by another
+  /// window), that text is first recorded as a revision named `replacedChangeName`, so it can
+  /// be recovered from History. The edit is then saved: it's the newest change, so it wins.
+  ///
+  /// - Returns: `true` if the note had changed since `base`.
+  @discardableResult
+  public static func saveEdit(
+    _ id: Note.ID,
+    text: String,
+    base: String,
+    replacedChangeName: String,
+    now: Date = Date(),
+    db: Database
+  ) throws -> Bool {
+    guard let current = try Note.find(id).select(\.body).fetchOne(db) else { return false }
+    let changedElsewhere = current != base && current != text
+    if changedElsewhere {
+      try NoteRevision.recordIfChanged(noteID: id, deviceName: replacedChangeName, now: now, db: db)
+    }
+    try updateBody(id, to: text, now: now, db: db)
+    return changedElsewhere
+  }
+
   /// Moves a note to another folder in the same store (`nil` = top level).
   public static func move(_ id: Note.ID, to folderID: Folder.ID?, db: Database) throws {
     try Note.find(id).update { $0.folderID = folderID }.execute(db)
@@ -101,11 +126,12 @@ extension Folder {
 
   /// Trashes every note in the folder and its subfolders, then deletes the folders.
   ///
-  /// Trashed notes are moved to the top level first, so deleting the folders
-  /// (which cascades to notes still inside them) doesn't destroy them.
+  /// Trashed notes are moved to the top level first. `parentID` isn't a foreign key (sync
+  /// doesn't allow a table to reference itself), so the subfolders are deleted explicitly.
   public static func trash(_ id: Folder.ID, now: Date = Date(), db: Database) throws {
     let folders = try Folder.all.fetchAll(db)
-    let affected = descendantIDs(of: id, in: folders).union([id]).map(Optional.some)
+    let folderIDs = descendantIDs(of: id, in: folders).union([id])
+    let affected = folderIDs.map(Optional.some)
     try Note
       .where { $0.folderID.in(affected) }
       .update {
@@ -114,7 +140,7 @@ extension Folder {
         $0.modifiedAt = now
       }
       .execute(db)
-    try Folder.find(id).delete().execute(db)
+    try Folder.where { $0.id.in(folderIDs) }.delete().execute(db)
   }
 
   /// IDs of every folder below `id` (not including `id` itself).

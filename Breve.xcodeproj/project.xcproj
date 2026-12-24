@@ -47,6 +47,7 @@
       "build-settings": {
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "AUTOMATION_APPLE_EVENTS": "YES",
+        "CODE_SIGN_ENTITLEMENTS": "Breve/Breve.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_APP_SANDBOX": "YES",

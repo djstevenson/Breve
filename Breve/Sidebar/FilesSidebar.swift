@@ -39,7 +39,8 @@ struct FilesSidebar: View {
                 },
                 trash: { model.trash($0) },
                 addTag: { model.requestAddTag() },
-                move: { model.move($0, to: $1, in: $2) }
+                move: { model.move($0, to: $1, in: $2) },
+                moveToOtherStore: { model.moveToOtherStore($0) }
             )
         )
     }

@@ -580,6 +580,57 @@ extension TreeNode {
   }
 }
 
+@Suite struct SaveEditTests {
+  @Test func unchangedNoteJustSaves() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      let changed = try Note.saveEdit(note.id, text: "# A\nmore", base: "# A", replacedChangeName: "Elsewhere", db: db)
+      #expect(!changed)
+      #expect(try Note.find(note.id).fetchOne(db)?.body == "# A\nmore")
+      #expect(try NoteRevision.all.fetchAll(db).isEmpty)
+    }
+  }
+
+  @Test func changeFromElsewhereIsKeptAsRevision() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      // Synced from the other Mac while this one was editing from "# A".
+      try Note.updateBody(note.id, to: "# A\nfrom the other Mac", db: db)
+      let changed = try Note.saveEdit(note.id, text: "# A\nfrom here", base: "# A", replacedChangeName: "Elsewhere", db: db)
+      #expect(changed)
+      #expect(try Note.find(note.id).fetchOne(db)?.body == "# A\nfrom here")
+      let revisions = try NoteRevision.all.fetchAll(db)
+      #expect(revisions.map(\.body) == ["# A\nfrom the other Mac"])
+      #expect(revisions.map(\.deviceName) == ["Elsewhere"])
+    }
+  }
+
+  @Test func alreadyRecordedChangeIsNotDuplicated() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      try Note.updateBody(note.id, to: "# B", db: db)
+      // The other Mac's own revision of "# B" synced too.
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "Other Mac", db: db)
+      try Note.saveEdit(note.id, text: "# C", base: "# A", replacedChangeName: "Elsewhere", db: db)
+      #expect(try NoteRevision.all.fetchAll(db).map(\.deviceName) == ["Other Mac"])
+      #expect(try Note.find(note.id).fetchOne(db)?.body == "# C")
+    }
+  }
+
+  @Test func sameTextFromElsewhereIsNotAConflict() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      try Note.updateBody(note.id, to: "# B", db: db)
+      #expect(try !Note.saveEdit(note.id, text: "# B", base: "# A", replacedChangeName: "Elsewhere", db: db))
+      #expect(try NoteRevision.all.fetchAll(db).isEmpty)
+    }
+  }
+}
+
 @Suite struct RevisionHistoryTests {
   let start = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -702,5 +753,214 @@ extension TreeNode {
       return try QuickOpenNote.untrashed.fetchAll(db).map(\.title)
     }
     #expect(titles == ["Kept"])
+  }
+}
+
+@Suite struct SyncSafetyMigrationTests {
+  /// SyncEngine refuses to start if any table references itself.
+  @Test func noTableReferencesItself() throws {
+    let database = try makeDatabase()
+    let selfReferences = try database.read { db in
+      try String.fetchAll(db, sql: """
+        SELECT m.name FROM sqlite_master AS m, pragma_foreign_key_list(m.name) AS f
+        WHERE m.type = 'table' AND f."table" = m.name
+        """)
+    }
+    #expect(selfReferences.isEmpty)
+  }
+
+  @Test func deletingAFolderKeepsItsNotes() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let folder = try Folder.create(named: "Old", in: nil, db: db)
+      let note = try Note.create(in: folder.id, body: "# Keep me", db: db)
+      try Folder.find(folder.id).delete().execute(db)
+      let kept = try #require(try Note.find(note.id).fetchOne(db))
+      #expect(kept.folderID == nil)
+      #expect(kept.body == "# Keep me")
+    }
+  }
+
+  @Test func rebuildKeepsExistingData() throws {
+    let database = try DatabaseQueue(configuration: {
+      var configuration = Configuration()
+      configuration.foreignKeysEnabled = true
+      return configuration
+    }())
+    // A database as it was before the rebuild, with some data in it.
+    try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
+    try database.write { db in try installTriggers(db) }
+    let (folderID, noteID) = try database.write { db in
+      let folder = try Folder.create(named: "Recipes", in: nil, db: db)
+      let note = try Note.create(in: folder.id, body: "# Pancakes\n\nflour and eggs", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
+      try Note.addTag(named: "breakfast", to: note.id, db: db)
+      return (folder.id, note.id)
+    }
+
+    try DatabaseMigrator.breve.migrate(database)
+    // Temporary triggers referencing the old table are dropped with it; reinstall, as
+    // `openBreveDatabase` does after migrating.
+    try database.write { db in try installTriggers(db) }
+
+    try database.write { db in
+      let note = try #require(try Note.find(noteID).fetchOne(db))
+      #expect(note.folderID == folderID)
+      #expect(note.title == "Pancakes")
+      #expect(try RevisionSummary.history(of: noteID).fetchAll(db).count == 1)
+      #expect(try Note.tagNames(of: noteID, db: db) == ["breakfast"])
+      #expect(try db.foreignKeyViolations().map { _ in 1 }.isEmpty)
+      // Search still finds it, and the triggers still keep the indexes current.
+      try Note.updateBody(noteID, to: "# Pancakes\n\nflour, eggs and buttermilk", db: db)
+    }
+    let words = try database.read { db in try Search.plain("buttermilk", store: .iCloud, db: db) }
+    #expect(words.map(\.noteID) == [noteID])
+  }
+}
+
+@Suite struct BackupTests {
+  @Test func copyContainsTheNotes() throws {
+    let database = try makeDatabase()
+    try database.write { db in _ = try Note.create(in: nil, body: "# Backed up", db: db) }
+    let directory = URL.temporaryDirectory.appending(path: "BreveBackupTests-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    let first = try Backup.copy(of: database, named: "synced", to: directory, now: now)
+    let second = try Backup.copy(of: database, named: "synced", to: directory, now: now)
+    #expect(first != second)  // same second: doesn't overwrite
+
+    let copy = try DatabaseQueue(path: first.path(percentEncoded: false))
+    let titles = try copy.read { db in try Note.all.fetchAll(db).map(\.title) }
+    #expect(titles == ["Backed up"])
+  }
+}
+
+@Suite struct MigrationBackupTests {
+  @Test func backsUpAnExistingFileBeforeMigrating() throws {
+    let directory = URL.temporaryDirectory.appending(path: "BreveMigrationBackup-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let backups = directory.appending(path: "Backups")
+    let database = try DatabaseQueue(path: directory.appending(path: "synced.sqlite").path(percentEncoded: false))
+    // An older database with a note in it.
+    try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
+    try database.write { db in _ = try Note.create(in: nil, body: "# Old", db: db) }
+
+    try migrateBreveDatabase(database, backupName: "synced", backupDirectory: backups)
+    let copies = try FileManager.default.contentsOfDirectory(atPath: backups.path(percentEncoded: false))
+    #expect(copies.count == 1)
+    #expect(copies.first?.hasPrefix("synced-before-update-") == true)
+
+    // Migrating an up-to-date database makes no more copies.
+    try migrateBreveDatabase(database, backupName: "synced", backupDirectory: backups)
+    let after = try FileManager.default.contentsOfDirectory(atPath: backups.path(percentEncoded: false))
+    #expect(after.count == 1)
+  }
+}
+
+@Suite struct FirstSyncBackupTests {
+  @Test func backsUpOnlyOnce() throws {
+    let database = try makeDatabase()
+    let directory = URL.temporaryDirectory.appending(path: "BreveFirstSync-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try BreveSync.backUpBeforeFirstSync(database, to: directory)
+    try BreveSync.backUpBeforeFirstSync(database, to: directory)
+    let files = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
+    #expect(files.count == 1)
+    #expect(files.first?.hasPrefix("synced-before-sync-") == true)
+  }
+}
+
+@Suite struct TransferTests {
+  @Test func noteMovesWithRevisionsAndTags() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let noteID = try source.write { db in
+      let note = try Note.create(in: nil, body: "# Pancakes\n\nflour", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
+      try Note.addTag(named: "Breakfast", to: note.id, db: db)
+      return note.id
+    }
+    // The destination already has the tag, in another case.
+    let existingTag = try destination.write { db in
+      let other = try Note.create(in: nil, body: "# Other", db: db)
+      try Note.addTag(named: "breakfast", to: other.id, db: db)
+      return try Tag.all.fetchOne(db)?.id
+    }
+
+    let moved = try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+
+    #expect(moved.notes == [noteID])
+    try destination.read { db throws in
+      let note = try #require(try Note.find(noteID).fetchOne(db))
+      #expect(note.title == "Pancakes")
+      #expect(try RevisionSummary.history(of: noteID).fetchAll(db).count == 1)
+      #expect(try Note.tagNames(of: noteID, db: db) == ["breakfast"])
+      #expect(try Tag.all.fetchAll(db).map(\.id) == [existingTag])
+    }
+    // Search finds it in the destination, not the source.
+    #expect(try destination.read { db in try Search.plain("flour", store: .local, db: db) }.count == 1)
+    #expect(try source.read { db in try Search.plain("flour", store: .iCloud, db: db) }.isEmpty)
+    try source.read { db throws in
+      #expect(try Note.all.fetchAll(db).isEmpty)
+      #expect(try NoteRevision.all.fetchAll(db).isEmpty)
+      #expect(try NoteTag.all.fetchAll(db).isEmpty)
+    }
+  }
+
+  @Test func folderMovesWithSubfoldersAndNotes() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let (work, projects, keep, inWork, inProjects, trashed) = try source.write { db in
+      let work = try Folder.create(named: "Work", in: nil, db: db)
+      let projects = try Folder.create(named: "Projects", in: work.id, db: db)
+      let keep = try Folder.create(named: "Keep", in: nil, db: db)
+      let inWork = try Note.create(in: work.id, body: "A", db: db)
+      let inProjects = try Note.create(in: projects.id, body: "B", db: db)
+      let trashed = try Note.create(in: projects.id, body: "C", db: db)
+      try Note.trash(trashed.id, db: db)
+      _ = try Note.create(in: keep.id, body: "D", db: db)
+      return (work.id, projects.id, keep.id, inWork.id, inProjects.id, trashed.id)
+    }
+    let target = try destination.write { db in try Folder.create(named: "Archive", in: nil, db: db).id }
+
+    // The note inside Work is selected too; it just moves with its folder.
+    try Transfer.move(notes: [inProjects], folders: [work], from: source, to: destination, into: target)
+
+    try destination.read { db throws in
+      let folders = Dictionary(uniqueKeysWithValues: try Folder.all.fetchAll(db).map { ($0.id, $0) })
+      #expect(folders[work]?.parentID == target)
+      #expect(folders[projects]?.parentID == work)
+      #expect(try Note.find(inWork).fetchOne(db)?.folderID == work)
+      #expect(try Note.find(inProjects).fetchOne(db)?.folderID == projects)
+      #expect(try Note.find(trashed).fetchOne(db)?.isTrashed == true)
+    }
+    try source.read { db throws in
+      #expect(try Folder.all.fetchAll(db).map(\.id) == [keep])
+      #expect(try Note.all.fetchAll(db).map(\.body) == ["D"])
+    }
+  }
+
+  @Test func retryAfterPartialMoveDoesNotFail() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let noteID = try source.write { db in
+      let note = try Note.create(in: nil, body: "# Twice", db: db)
+      try Note.addTag(named: "x", to: note.id, db: db)
+      return note.id
+    }
+    // As if a first attempt copied but didn't delete.
+    try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+    try source.write { db in
+      try Note.insert { Note(id: noteID, title: "Twice", body: "# Twice", createdAt: Date(), modifiedAt: Date()) }.execute(db)
+      try Note.addTag(named: "x", to: noteID, db: db)
+    }
+    try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+    try destination.read { db throws in
+      #expect(try Note.all.fetchAll(db).count == 1)
+      #expect(try NoteTag.all.fetchAll(db).count == 1)
+    }
+    #expect(try source.read { db in try Note.all.fetchAll(db) }.isEmpty)
   }
 }
