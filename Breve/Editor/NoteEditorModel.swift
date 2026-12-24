@@ -105,6 +105,7 @@ final class NoteEditorModel {
     /// A match to select once its note is showing in the editor.
     @ObservationIgnored private var pendingReveal: EditorReveal?
     @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var moveObserver: (any NSObjectProtocol)?
 
     /// How long typing must pause before the text is saved.
     static let saveDelay = Duration.milliseconds(300)
@@ -123,6 +124,14 @@ final class NoteEditorModel {
             queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.finishEditing() }
+        }
+        // Notes are about to move to the other store: save while they're still in this one.
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: .breveWillMoveNotes,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveNow() }
         }
     }
 

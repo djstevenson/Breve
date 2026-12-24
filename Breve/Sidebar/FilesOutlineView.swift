@@ -19,6 +19,8 @@ struct FilesOutlineActions {
     /// Moves dragged items (encoded with `SidebarItem.dragString`) into a folder or a store's
     /// top level. Returns whether anything moved.
     var move: (_ dragStrings: [String], _ folderID: Folder.ID?, _ store: StoreKind) -> Bool
+    /// Moves items to the top level of the other store.
+    var moveToOtherStore: (Set<SidebarItem>) -> Void
 }
 
 /// The Files tree, built on `NSOutlineView` for native drag and drop (one drop system with the
@@ -354,8 +356,35 @@ struct FilesOutlineView: NSViewRepresentable {
             childIndex index: Int
         ) -> Bool {
             guard let target = item as? OutlineNode, let store = target.store else { return false }
-            let strings = draggedItems(info).map(\.dragString)
-            return parent?.actions.move(strings, target.folderID, store) ?? false
+            let dragged = draggedItems(info)
+            let strings = dragged.map(\.dragString)
+            let folderID = target.folderID
+            guard dragged.contains(where: { $0.store != store }) else {
+                return parent?.actions.move(strings, folderID, store) ?? false
+            }
+            confirmMove(of: dragged, to: store) { [weak self] in
+                _ = self?.parent?.actions.move(strings, folderID, store)
+            }
+            return true
+        }
+
+        /// Moving to This Mac removes items from iCloud and the user's other Macs, so it asks
+        /// first. Moving to iCloud just goes ahead.
+        private func confirmMove(of items: [SidebarItem], to store: StoreKind, then move: @escaping () -> Void) {
+            guard store == .local, let window = outline?.window else {
+                move()
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = items.count == 1
+                ? String(localized: "Move this item to On This Mac?")
+                : String(localized: "Move \(items.count) items to On This Mac?")
+            alert.informativeText = String(localized: "Folders move with everything in them. Items on this Mac are removed from iCloud and from your other Macs.")
+            alert.addButton(withTitle: String(localized: "Move"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn { move() }
+            }
         }
 
         private func draggedItems(_ info: any NSDraggingInfo) -> [SidebarItem] {
@@ -364,10 +393,11 @@ struct FilesOutlineView: NSViewRepresentable {
                 .compactMap { SidebarItem(dragString: $0) }
         }
 
-        /// Same store only (moving between stores is milestone 4), not onto the item's own
-        /// container (a no-op), and a folder can't go inside itself or a descendant.
+        /// Anywhere in the other store (the item moves there). In the same store, not onto the
+        /// item's own container (a no-op), and a folder can't go inside itself or a descendant.
         private func isValidMove(_ item: SidebarItem, onto target: OutlineNode) -> Bool {
-            guard target.store == item.store else { return false }
+            guard let store = target.store else { return false }
+            if store != item.store { return true }
             guard let draggedNode = nodes[.item(item)] else { return false }
             if draggedNode.parent === target { return false }
             var ancestor: OutlineNode? = target
@@ -482,8 +512,29 @@ struct FilesOutlineView: NSViewRepresentable {
                 menu.addItem(withTitle: String(localized: "Add Tag…"), action: #selector(addTag), keyEquivalent: "")
                     .target = self
             }
+            let stores = Set(parent?.selection.map(\.store) ?? [])
+            if stores.contains(.local) {
+                menu.addItem(withTitle: String(localized: "Move to iCloud"), action: #selector(moveToICloud), keyEquivalent: "")
+                    .target = self
+            }
+            if stores.contains(.iCloud) {
+                menu.addItem(withTitle: String(localized: "Move to This Mac"), action: #selector(moveToThisMac), keyEquivalent: "")
+                    .target = self
+            }
             menu.addItem(withTitle: String(localized: "Move to Trash"), action: #selector(trash), keyEquivalent: "")
                 .target = self
+        }
+
+        @objc private func moveToICloud() { moveSelection(from: .local) }
+        @objc private func moveToThisMac() { moveSelection(from: .iCloud) }
+
+        /// Moves the selected items in `store` to the top level of the other store.
+        private func moveSelection(from store: StoreKind) {
+            let items = (parent?.selection ?? []).filter { $0.store == store }
+            guard !items.isEmpty else { return }
+            confirmMove(of: Array(items), to: store.other) { [weak self] in
+                self?.parent?.actions.moveToOtherStore(items)
+            }
         }
 
         @objc private func newNote() { parent?.actions.newNote() }

@@ -871,3 +871,96 @@ extension TreeNode {
     #expect(files.first?.hasPrefix("synced-before-sync-") == true)
   }
 }
+
+@Suite struct TransferTests {
+  @Test func noteMovesWithRevisionsAndTags() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let noteID = try source.write { db in
+      let note = try Note.create(in: nil, body: "# Pancakes\n\nflour", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
+      try Note.addTag(named: "Breakfast", to: note.id, db: db)
+      return note.id
+    }
+    // The destination already has the tag, in another case.
+    let existingTag = try destination.write { db in
+      let other = try Note.create(in: nil, body: "# Other", db: db)
+      try Note.addTag(named: "breakfast", to: other.id, db: db)
+      return try Tag.all.fetchOne(db)?.id
+    }
+
+    let moved = try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+
+    #expect(moved.notes == [noteID])
+    try destination.read { db throws in
+      let note = try #require(try Note.find(noteID).fetchOne(db))
+      #expect(note.title == "Pancakes")
+      #expect(try RevisionSummary.history(of: noteID).fetchAll(db).count == 1)
+      #expect(try Note.tagNames(of: noteID, db: db) == ["breakfast"])
+      #expect(try Tag.all.fetchAll(db).map(\.id) == [existingTag])
+    }
+    // Search finds it in the destination, not the source.
+    #expect(try destination.read { db in try Search.plain("flour", store: .local, db: db) }.count == 1)
+    #expect(try source.read { db in try Search.plain("flour", store: .iCloud, db: db) }.isEmpty)
+    try source.read { db throws in
+      #expect(try Note.all.fetchAll(db).isEmpty)
+      #expect(try NoteRevision.all.fetchAll(db).isEmpty)
+      #expect(try NoteTag.all.fetchAll(db).isEmpty)
+    }
+  }
+
+  @Test func folderMovesWithSubfoldersAndNotes() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let (work, projects, keep, inWork, inProjects, trashed) = try source.write { db in
+      let work = try Folder.create(named: "Work", in: nil, db: db)
+      let projects = try Folder.create(named: "Projects", in: work.id, db: db)
+      let keep = try Folder.create(named: "Keep", in: nil, db: db)
+      let inWork = try Note.create(in: work.id, body: "A", db: db)
+      let inProjects = try Note.create(in: projects.id, body: "B", db: db)
+      let trashed = try Note.create(in: projects.id, body: "C", db: db)
+      try Note.trash(trashed.id, db: db)
+      _ = try Note.create(in: keep.id, body: "D", db: db)
+      return (work.id, projects.id, keep.id, inWork.id, inProjects.id, trashed.id)
+    }
+    let target = try destination.write { db in try Folder.create(named: "Archive", in: nil, db: db).id }
+
+    // The note inside Work is selected too; it just moves with its folder.
+    try Transfer.move(notes: [inProjects], folders: [work], from: source, to: destination, into: target)
+
+    try destination.read { db throws in
+      let folders = Dictionary(uniqueKeysWithValues: try Folder.all.fetchAll(db).map { ($0.id, $0) })
+      #expect(folders[work]?.parentID == target)
+      #expect(folders[projects]?.parentID == work)
+      #expect(try Note.find(inWork).fetchOne(db)?.folderID == work)
+      #expect(try Note.find(inProjects).fetchOne(db)?.folderID == projects)
+      #expect(try Note.find(trashed).fetchOne(db)?.isTrashed == true)
+    }
+    try source.read { db throws in
+      #expect(try Folder.all.fetchAll(db).map(\.id) == [keep])
+      #expect(try Note.all.fetchAll(db).map(\.body) == ["D"])
+    }
+  }
+
+  @Test func retryAfterPartialMoveDoesNotFail() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let noteID = try source.write { db in
+      let note = try Note.create(in: nil, body: "# Twice", db: db)
+      try Note.addTag(named: "x", to: note.id, db: db)
+      return note.id
+    }
+    // As if a first attempt copied but didn't delete.
+    try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+    try source.write { db in
+      try Note.insert { Note(id: noteID, title: "Twice", body: "# Twice", createdAt: Date(), modifiedAt: Date()) }.execute(db)
+      try Note.addTag(named: "x", to: noteID, db: db)
+    }
+    try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+    try destination.read { db throws in
+      #expect(try Note.all.fetchAll(db).count == 1)
+      #expect(try NoteTag.all.fetchAll(db).count == 1)
+    }
+    #expect(try source.read { db in try Note.all.fetchAll(db) }.isEmpty)
+  }
+}
