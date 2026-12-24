@@ -141,6 +141,20 @@ extension DependencyValues {
     }
     breveDatabases = databases
     defaultDatabase = databases.synced
+    if context == .live {
+      // If sync can't start, report it and carry on without sync rather than not launching.
+      let directory = URL.applicationSupportDirectory.appending(path: "Breve", directoryHint: .isDirectory)
+      let engine = withErrorReporting {
+        try BreveSync.makeEngine(
+          for: databases.synced,
+          backupDirectory: directory.appending(path: "Backups", directoryHint: .isDirectory)
+        )
+      }
+      if let engine {
+        breveSyncEngine = engine
+        defaultSyncEngine = engine
+      }
+    }
   }
 }
 

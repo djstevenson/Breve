@@ -47,6 +47,14 @@ struct BreveCommands: Commands {
         CommandGroup(replacing: .importExport) {
             Button("Import from Apple Notes…") { model?.showImportFromNotes() }
                 .disabled(model == nil)
+            Divider()
+            Button("Sync Now") {
+                Task {
+                    @Dependency(\.breveSyncEngine) var syncEngine
+                    await withErrorReporting { try await syncEngine?.syncChanges() }
+                }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
         }
         CommandGroup(after: .textEditing) {
             Button("Find in Notes…") { model?.showSearch() }

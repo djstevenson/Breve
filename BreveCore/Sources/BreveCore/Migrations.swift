@@ -192,6 +192,32 @@ extension DatabaseMigrator {
       try #sql(#"CREATE INDEX IF NOT EXISTS "idx_attachments_noteID" ON "attachments"("noteID")"#).execute(db)
     }
 
+    // SQLiteData's SyncEngine doesn't allow a table that references itself, so `parentID` stops
+    // being a foreign key. `Folder.trash` deletes subfolders itself, and a folder whose parent
+    // is missing (deleted on another Mac) shows at the top level.
+    migrator.registerMigration("Folders don't reference themselves") { db in
+      try #sql(
+        """
+        CREATE TABLE "new_folders" (
+          "id" TEXT PRIMARY KEY NOT NULL ON CONFLICT REPLACE DEFAULT (uuid()),
+          "parentID" TEXT,
+          "name" TEXT NOT NULL ON CONFLICT REPLACE DEFAULT ''
+        ) STRICT
+        """
+      )
+      .execute(db)
+      try #sql(
+        """
+        INSERT INTO "new_folders" ("id", "parentID", "name")
+        SELECT "id", "parentID", "name" FROM "folders"
+        """
+      )
+      .execute(db)
+      try #sql(#"DROP TABLE "folders""#).execute(db)
+      try #sql(#"ALTER TABLE "new_folders" RENAME TO "folders""#).execute(db)
+      try #sql(#"CREATE INDEX IF NOT EXISTS "idx_folders_parentID" ON "folders"("parentID")"#).execute(db)
+    }
+
     return migrator
   }
 }

@@ -101,11 +101,12 @@ extension Folder {
 
   /// Trashes every note in the folder and its subfolders, then deletes the folders.
   ///
-  /// Trashed notes are moved to the top level first, so deleting the folders
-  /// (which cascades to notes still inside them) doesn't destroy them.
+  /// Trashed notes are moved to the top level first. `parentID` isn't a foreign key (sync
+  /// doesn't allow a table to reference itself), so the subfolders are deleted explicitly.
   public static func trash(_ id: Folder.ID, now: Date = Date(), db: Database) throws {
     let folders = try Folder.all.fetchAll(db)
-    let affected = descendantIDs(of: id, in: folders).union([id]).map(Optional.some)
+    let folderIDs = descendantIDs(of: id, in: folders).union([id])
+    let affected = folderIDs.map(Optional.some)
     try Note
       .where { $0.folderID.in(affected) }
       .update {
@@ -114,7 +115,7 @@ extension Folder {
         $0.modifiedAt = now
       }
       .execute(db)
-    try Folder.find(id).delete().execute(db)
+    try Folder.where { $0.id.in(folderIDs) }.delete().execute(db)
   }
 
   /// IDs of every folder below `id` (not including `id` itself).

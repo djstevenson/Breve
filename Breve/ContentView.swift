@@ -83,11 +83,16 @@ private struct Sidebar: View {
             .labelsHidden()
             .padding(.horizontal, 10)
 
-            switch model.sidebarMode {
-            case .files: FilesSidebar(model: model)
-            case .search: SearchSidebar(model: model)
-            case .tags: TagsSidebar(model: model)
+            Group {
+                switch model.sidebarMode {
+                case .files: FilesSidebar(model: model)
+                case .search: SearchSidebar(model: model)
+                case .tags: TagsSidebar(model: model)
+                }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
+            Divider()
+            SyncStatusView()
         }
         .frame(maxHeight: .infinity, alignment: .top)
     }

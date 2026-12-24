@@ -706,6 +706,18 @@ extension TreeNode {
 }
 
 @Suite struct SyncSafetyMigrationTests {
+  /// SyncEngine refuses to start if any table references itself.
+  @Test func noTableReferencesItself() throws {
+    let database = try makeDatabase()
+    let selfReferences = try database.read { db in
+      try String.fetchAll(db, sql: """
+        SELECT m.name FROM sqlite_master AS m, pragma_foreign_key_list(m.name) AS f
+        WHERE m.type = 'table' AND f."table" = m.name
+        """)
+    }
+    #expect(selfReferences.isEmpty)
+  }
+
   @Test func deletingAFolderKeepsItsNotes() throws {
     let database = try makeDatabase()
     try database.write { db in
@@ -793,5 +805,18 @@ extension TreeNode {
     try migrateBreveDatabase(database, backupName: "synced", backupDirectory: backups)
     let after = try FileManager.default.contentsOfDirectory(atPath: backups.path(percentEncoded: false))
     #expect(after.count == 1)
+  }
+}
+
+@Suite struct FirstSyncBackupTests {
+  @Test func backsUpOnlyOnce() throws {
+    let database = try makeDatabase()
+    let directory = URL.temporaryDirectory.appending(path: "BreveFirstSync-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try BreveSync.backUpBeforeFirstSync(database, to: directory)
+    try BreveSync.backUpBeforeFirstSync(database, to: directory)
+    let files = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
+    #expect(files.count == 1)
+    #expect(files.first?.hasPrefix("synced-before-sync-") == true)
   }
 }
