@@ -580,6 +580,57 @@ extension TreeNode {
   }
 }
 
+@Suite struct SaveEditTests {
+  @Test func unchangedNoteJustSaves() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      let changed = try Note.saveEdit(note.id, text: "# A\nmore", base: "# A", replacedChangeName: "Elsewhere", db: db)
+      #expect(!changed)
+      #expect(try Note.find(note.id).fetchOne(db)?.body == "# A\nmore")
+      #expect(try NoteRevision.all.fetchAll(db).isEmpty)
+    }
+  }
+
+  @Test func changeFromElsewhereIsKeptAsRevision() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      // Synced from the other Mac while this one was editing from "# A".
+      try Note.updateBody(note.id, to: "# A\nfrom the other Mac", db: db)
+      let changed = try Note.saveEdit(note.id, text: "# A\nfrom here", base: "# A", replacedChangeName: "Elsewhere", db: db)
+      #expect(changed)
+      #expect(try Note.find(note.id).fetchOne(db)?.body == "# A\nfrom here")
+      let revisions = try NoteRevision.all.fetchAll(db)
+      #expect(revisions.map(\.body) == ["# A\nfrom the other Mac"])
+      #expect(revisions.map(\.deviceName) == ["Elsewhere"])
+    }
+  }
+
+  @Test func alreadyRecordedChangeIsNotDuplicated() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      try Note.updateBody(note.id, to: "# B", db: db)
+      // The other Mac's own revision of "# B" synced too.
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "Other Mac", db: db)
+      try Note.saveEdit(note.id, text: "# C", base: "# A", replacedChangeName: "Elsewhere", db: db)
+      #expect(try NoteRevision.all.fetchAll(db).map(\.deviceName) == ["Other Mac"])
+      #expect(try Note.find(note.id).fetchOne(db)?.body == "# C")
+    }
+  }
+
+  @Test func sameTextFromElsewhereIsNotAConflict() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# A", db: db)
+      try Note.updateBody(note.id, to: "# B", db: db)
+      #expect(try !Note.saveEdit(note.id, text: "# B", base: "# A", replacedChangeName: "Elsewhere", db: db))
+      #expect(try NoteRevision.all.fetchAll(db).isEmpty)
+    }
+  }
+}
+
 @Suite struct RevisionHistoryTests {
   let start = Date(timeIntervalSince1970: 1_800_000_000)
 

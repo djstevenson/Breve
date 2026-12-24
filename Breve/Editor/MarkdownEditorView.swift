@@ -72,6 +72,25 @@ struct MarkdownEditorView: NSViewRepresentable {
             }
         }
 
+        func replace(key: String, expected: String, text: String) async -> Bool {
+            guard isReady, let webView else {
+                // The page loads `text` when it's ready.
+                pendingLoad = (key, text)
+                return true
+            }
+            do {
+                let accepted = try await webView.callAsyncJavaScript(
+                    "return breve.replace(noteID, expected, text)",
+                    arguments: ["noteID": key, "expected": expected, "text": text],
+                    contentWorld: .page
+                )
+                return accepted as? Bool ?? false
+            } catch {
+                reportIssue(error)
+                return false
+            }
+        }
+
         func showRevision(key: String, text: String, current: String, showChanges: Bool) {
             // Once the page is ready, the model sends whatever it's showing again.
             pendingLoad = nil

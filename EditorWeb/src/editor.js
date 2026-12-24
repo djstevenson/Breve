@@ -1,7 +1,8 @@
 // Breve's Markdown editor: CodeMirror 6 in a WKWebView.
 //
 // Swift → JS: window.breve.load(noteID, text), .focus(), .setMode("edit" | "split" | "preview"),
-//   .reveal(noteID, line, from, to), .showRevision(noteID, text, currentText, showChanges)
+//   .reveal(noteID, line, from, to), .showRevision(noteID, text, currentText, showChanges),
+//   .replace(noteID, expected, text) → Bool   (a change made elsewhere, e.g. synced)
 // JS → Swift (window.webkit.messageHandlers.breve.postMessage):
 //   { type: "ready" }
 //   { type: "changed", noteID, text }          at most once per animation frame; Swift
@@ -13,7 +14,7 @@
 
 import { EditorView, keymap, drawSelection, highlightActiveLine, rectangularSelection,
   crosshairCursor, dropCursor, highlightSpecialChars } from "@codemirror/view";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction, Annotation } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
@@ -76,11 +77,14 @@ function postSelection(state) {
   post({ type: "selection", line: line.number, column: head - line.from + 1, words: countWords(state.doc) });
 }
 
+/** Marks a transaction that applies a change made elsewhere, which Swift already has. */
+const fromElsewhere = Annotation.define();
+
 const notifySwift = EditorView.updateListener.of((update) => {
   // Loading a note uses setState, which doesn't reach this listener, so every
-  // docChanged here is a real edit.
+  // docChanged here is a real edit, or a change from elsewhere (not sent back).
   if (update.docChanged) {
-    scheduleChange();
+    if (!update.transactions.some((tr) => tr.annotation(fromElsewhere))) scheduleChange();
     schedulePreview();
   }
   if (update.docChanged || update.selectionSet) {
@@ -220,6 +224,31 @@ window.breve = {
   },
   focus() {
     if (mode !== "preview") view.focus();
+  },
+  /**
+   * Applies a change made elsewhere (synced from another Mac, or saved by another window),
+   * keeping the cursor, scroll position and undo history. Only the differing middle of the
+   * text is replaced, and undo doesn't revert it. Does nothing and returns false unless the
+   * editor still holds `expected`: if the user has typed since, their edit wins when saved.
+   */
+  replace(noteID, expected, text) {
+    if (noteID !== currentNoteID || previewOverride !== null) return false;
+    const doc = view.state.doc.toString();
+    if (doc !== expected) {
+      flushChange();
+      return false;
+    }
+    let start = 0;
+    const max = Math.min(doc.length, text.length);
+    while (start < max && doc.charCodeAt(start) === text.charCodeAt(start)) start++;
+    let end = 0;
+    while (end < max - start
+      && doc.charCodeAt(doc.length - 1 - end) === text.charCodeAt(text.length - 1 - end)) end++;
+    view.dispatch({
+      changes: { from: start, to: doc.length - end, insert: text.slice(start, text.length - end) },
+      annotations: [fromElsewhere.of(true), Transaction.addToHistory.of(false)],
+    });
+    return true;
   },
   /**
    * Selects a search match: `line` is 1-based, `from`/`to` are UTF-16 offsets in the line.

@@ -3,6 +3,7 @@ import BreveCore
 import Foundation
 import IssueReporting
 import Observation
+import SQLiteData
 
 /// Identifies a note across both stores. Also used as the note ID passed to the editor's
 /// JavaScript, so edits can be routed to the right note even after switching.
@@ -49,6 +50,9 @@ protocol EditorBridge: AnyObject {
     func reveal(key: String, line: Int, columns: Range<Int>)
     /// Shows a revision read-only, optionally highlighting how it differs from `current`.
     func showRevision(key: String, text: String, current: String, showChanges: Bool)
+    /// Swaps in a change made elsewhere, keeping the cursor. Returns `false`, changing nothing,
+    /// if the editor no longer holds `expected` because the user has typed since.
+    func replace(key: String, expected: String, text: String) async -> Bool
 }
 
 /// A revision showing read-only in the editor, in place of the note's text.
@@ -63,6 +67,11 @@ struct ShownRevision: Equatable {
 /// The editor reports every change (at most once per frame). The latest text is kept here and
 /// written after a short pause in typing, so switching notes, closing the window or quitting
 /// can always save the last keystroke synchronously.
+///
+/// The open note's text is also watched, for changes made elsewhere: synced from another Mac,
+/// or saved by another window. With nothing waiting to be saved, the change is swapped into
+/// the editor. Otherwise the user's edit wins when it's saved, and `Note.saveEdit` keeps the
+/// other change as a revision.
 @Observable
 final class NoteEditorModel {
     struct Stats: Equatable {
@@ -87,7 +96,12 @@ final class NoteEditorModel {
     @ObservationIgnored private var revisionTask: Task<Void, Never>?
     /// Notes edited since their last revision was recorded.
     @ObservationIgnored private var needsRevision: Set<NoteRef> = []
+    /// The note's text as the editor last loaded or saved it: the base of the user's edits.
     @ObservationIgnored private var loadedText: String?
+    /// Texts this model saved to the open note recently. The note's observation can deliver
+    /// one of these after a newer save, and it mustn't be mistaken for a change made elsewhere.
+    @ObservationIgnored private var ownSaves: [String] = []
+    @ObservationIgnored private var observation: Task<Void, Never>?
     /// A match to select once its note is showing in the editor.
     @ObservationIgnored private var pendingReveal: EditorReveal?
     @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
@@ -98,6 +112,8 @@ final class NoteEditorModel {
     static let revisionDelay = Duration.seconds(30)
 
     private static let deviceName = Host.current().localizedName ?? "Mac"
+    /// Names the revision that keeps a change made elsewhere when the user's edit replaces it.
+    private static let replacedChangeName = String(localized: "Changed elsewhere")
 
     init() {
         // Runs synchronously while the app quits, so the last edit isn't lost.
@@ -110,6 +126,10 @@ final class NoteEditorModel {
         }
     }
 
+    isolated deinit {
+        observation?.cancel()
+    }
+
     // MARK: Switching notes
 
     /// Shows `note` (or nothing), first saving and revisioning the previous note.
@@ -120,6 +140,9 @@ final class NoteEditorModel {
         shownRevision = nil
         stats = Stats()
         loadedText = nil
+        ownSaves = []
+        observation?.cancel()
+        observation = nil
         guard let note else { return }
         loadedText = withErrorReporting {
             try databases[note.store].read { db in
@@ -127,6 +150,37 @@ final class NoteEditorModel {
             }
         } ?? nil
         sendCurrentNote()
+        observe(note)
+    }
+
+    // MARK: Changes made elsewhere
+
+    private func observe(_ note: NoteRef) {
+        let body = FetchOne(Note.find(note.id).select(\.body), database: databases[note.store])
+        observation = Task { [weak self] in
+            for await body in Observations({ body.wrappedValue }) {
+                guard let body else { continue }
+                await self?.noteChanged(note, to: body)
+            }
+        }
+    }
+
+    /// The open note's text in the database is now `body`.
+    private func noteChanged(_ note: NoteRef, to body: String) async {
+        guard note == self.note, let loadedText, body != loadedText, !ownSaves.contains(body) else { return }
+        // Typing is waiting to be saved: it's newer, and saving keeps `body` as a revision.
+        if unsaved?.note == note { return }
+        guard shownRevision == nil, let bridge else {
+            // Not editing: show the new text next time (or now, under the revision's changes).
+            self.loadedText = body
+            if shownRevision != nil { sendCurrentNote() }
+            return
+        }
+        let accepted = await bridge.replace(key: note.editorKey, expected: loadedText, text: body)
+        // If the user typed meanwhile, their edit wins when saved, as above.
+        if accepted, note == self.note, self.loadedText == loadedText {
+            self.loadedText = body
+        }
     }
 
     /// Saves any unsaved text now and records revisions for everything edited.
@@ -271,10 +325,25 @@ final class NoteEditorModel {
         saveTask?.cancel()
         guard let unsaved else { return }
         self.unsaved = nil
-        if unsaved.note == note { loadedText = unsaved.text }
+        // The text the edit started from, if it's the open note's.
+        let base = unsaved.note == note ? loadedText : nil
+        if unsaved.note == note {
+            loadedText = unsaved.text
+            ownSaves = Array((ownSaves + [unsaved.text]).suffix(10))
+        }
         withErrorReporting {
             try databases[unsaved.note.store].write { db in
-                try Note.updateBody(unsaved.note.id, to: unsaved.text, db: db)
+                if let base {
+                    try Note.saveEdit(
+                        unsaved.note.id,
+                        text: unsaved.text,
+                        base: base,
+                        replacedChangeName: Self.replacedChangeName,
+                        db: db
+                    )
+                } else {
+                    try Note.updateBody(unsaved.note.id, to: unsaved.text, db: db)
+                }
             }
         }
     }
