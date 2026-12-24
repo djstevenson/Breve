@@ -1,7 +1,10 @@
+import AppKit
 import BreveCore
 import SwiftUI
 
 @main struct MyApp: App {
+    @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
+
     init() {
         prepareDependencies {
             // If the databases can't be opened there's nothing useful the app can do.
@@ -18,6 +21,26 @@ import SwiftUI
             EditorModeCommands()
             InspectorCommands()
         }
+    }
+}
+
+/// Keeps iCloud notes current while Breve is running.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    @Dependency(\.breveSyncEngine) private var syncEngine
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // The sync engine learns of changes made on other Macs from CloudKit's silent push
+        // notifications, which only arrive once the app has registered with APNs.
+        guard syncEngine != nil else { return }
+        NSApplication.shared.registerForRemoteNotifications()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // Push notifications can be delayed, or blocked on some networks, so also catch up
+        // whenever Breve comes to the front. Failures (e.g. offline) are retried by the
+        // engine's own scheduling, so they aren't reported here.
+        guard let syncEngine else { return }
+        Task { try? await syncEngine.fetchChanges() }
     }
 }
 
