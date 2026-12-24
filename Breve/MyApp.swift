@@ -42,6 +42,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let syncEngine else { return }
         Task { try? await syncEngine.fetchChanges() }
     }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        // A change was made on another Mac. The sync engine would schedule a fetch itself, but
+        // not necessarily straight away; fetch now so it shows up in seconds.
+        guard let syncEngine else { return }
+        Task { try? await syncEngine.fetchChanges() }
+    }
+}
+
+/// Uploads iCloud changes promptly. The sync engine schedules uploads itself, sometimes a minute
+/// or so after a change; this asks it to send shortly after the user stops editing.
+@MainActor
+enum SyncSoon {
+    private static var task: Task<Void, Never>?
+
+    /// Sends pending changes after a short pause. Calls in quick succession send once.
+    static func send() {
+        @Dependency(\.breveSyncEngine) var syncEngine
+        guard let syncEngine else { return }
+        task?.cancel()
+        task = Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            // Failures (e.g. offline) are retried by the engine's own scheduling.
+            try? await syncEngine.sendChanges()
+        }
+    }
 }
 
 /// File menu commands that act on the frontmost window.
