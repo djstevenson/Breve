@@ -355,6 +355,7 @@ final class NoteEditorModel {
                 }
             }
         }
+        if unsaved.note.store == .iCloud { SyncSoon.send() }
     }
 
     private func recordRevisions() {

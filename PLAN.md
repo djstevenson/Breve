@@ -25,7 +25,9 @@
   also handles duplicate tags created offline on two Macs, since there are
   no UNIQUE constraints.
 - Follow SyncEngine's schema rules from day one: UUID primary keys, no
-  UNIQUE constraints, defaults on every NOT NULL column.
+  UNIQUE constraints, defaults on every NOT NULL column, and no table that
+  references itself (SyncEngine refuses to start), so `folders.parentID`
+  is a plain column rather than a foreign key.
 - Conflicts: newest version wins. Revision history makes the losing version
   recoverable.
 
@@ -33,8 +35,8 @@
 
 | Table | Columns |
 | --- | --- |
-| `folders` | id, parentID (nullable), name |
-| `notes` | id, folderID (nullable = top level), title (derived), body, createdAt, modifiedAt, isTrashed |
+| `folders` | id, parentID (nullable; not a foreign key), name |
+| `notes` | id, folderID (nullable = top level; `ON DELETE SET NULL`), title (derived), body, createdAt, modifiedAt, isTrashed |
 | `noteRevisions` | id, noteID, body, createdAt, deviceName |
 | `tags` | id, name |
 | `noteTags` | id, noteID, tagID |
@@ -48,7 +50,15 @@
   tree doesn't load bodies); it's never edited directly.
 - **Sorting:** folders by name, then notes by title (Finder-style ordering).
 - **Trash:** trashing a note sets `isTrashed`. Trashing a folder trashes the
-  notes inside (moving them to the top level) and deletes the folders.
+  notes inside (moving them to the top level) and deletes the folder and its
+  subfolders, explicitly, since `parentID` isn't a foreign key.
+- **Missing parents:** a folder whose parent is gone (deleted on another
+  Mac) shows at the top level, and a note whose folder is deleted moves to
+  the top level rather than being deleted with it.
+- **Backups:** before a migration runs on a database that has data, and
+  before the first sync, a copy goes to `Breve/Backups/`, as does
+  `synced.sqlite` before the sync engine deletes local data on an iCloud
+  sign-out or account change.
 - **FTS rows** refer to notes by `noteID`, not rowid, because `VACUUM` can
   renumber rowids.
 - **Tags** are metadata only. Text like `#word` in the body isn't parsed as a tag.
@@ -117,6 +127,42 @@ the match in the editor. Searches query both databases and merge the results.
   `#tags` stay as text; no Breve tags are created.
 - Obsidian import was dropped: nothing important lives only there.
 
+## Sync (done)
+- Only `synced.sqlite` syncs, through SQLiteData's `SyncEngine`, to
+  `iCloud.com.ytfc.Breve` (private database, zone
+  `co.pointfree.SQLiteData.defaultZone`). Live app only; previews and tests
+  don't sync. If the engine can't start, the app runs without sync and
+  reports why.
+- **Status:** a footer at the bottom of the sidebar: Syncing… / Up to date /
+  Couldn't sync / iCloud unavailable, with the last sync time. Clicking it,
+  or File › Sync Now (⌥⌘R), syncs now.
+- **Promptness:** the app registers for push notifications and fetches as
+  soon as one arrives, and whenever Breve becomes active. An iCloud note's
+  edit is sent about a second after typing pauses. Edits reach a Breve
+  that's frontmost on the other Mac in a second or two; in the background,
+  low-priority pushes and App Nap can delay them until Breve is next
+  activated.
+- **Incoming changes in the editor:** the open note's text is observed.
+  With nothing waiting to be saved, a change from another Mac (or another
+  window) is swapped in place, keeping the cursor, scroll and undo history.
+  Otherwise the user's edit wins when saved, and `Note.saveEdit` first keeps
+  the other text as a "Changed elsewhere" revision.
+- **Moving between roots:** `Transfer.move` copies notes (revisions, tags
+  merged by name, attachments) and folder subtrees into the other store,
+  then deletes them from the source. IDs are kept and inserts are upserts,
+  so a failure in between leaves a duplicate that moving again tidies up.
+  Drag between sections, or Move to iCloud / Move to This Mac in the context
+  menu; moving to This Mac asks first.
+- **CloudKit Console:** fields are encrypted, so they can't be indexed or
+  queried; browse with a Queryable index on `recordName`, and "Act as iCloud
+  Account" (the developer Apple ID differs from the iCloud one).
+- **Later:**
+  - Deploy the CloudKit schema to production before any release build.
+  - Optional polling while a Breve window is visible in the background.
+  - Prompt sending for renames, moves, tags and new notes (they use the
+    engine's schedule, up to about a minute).
+  - Warn if the open note is permanently deleted on another Mac.
+
 ## UI
 Single window by default, with two columns (`NavigationSplitView`): a
 sidebar and the note pane.
@@ -133,7 +179,8 @@ sidebar and the note pane.
   Tags. Trash, move, Add Tag… (⌃⌘T) and the inspector act on every selected
   note; the note pane shows how many items are selected.
 - **Note pane:** CodeMirror editor with an Edit / Split / Preview switch, and
-  a small status bar (word count, cursor position, later the sync state)
+  a small status bar (word count, cursor position)
+- **Sidebar footer:** iCloud sync status (see Sync)
 - **Inspector** (`.inspector`, hideable, ⌥⌘0, on the right): tags as an
   `NSTokenField` with autocomplete, location, dates, and History (newest
   50, then Show All). Clicking a version shows it in the note pane under a
@@ -161,15 +208,18 @@ sidebar and the note pane.
 3. **Organization** (done): tags (inspector, Tags mode), multi-select,
    revision history, Quick Open. The command palette is deferred until
    after sync.
-4. **Sync:** iCloud through SyncEngine, moving between roots, attachments
-   synced as assets
+4. **Sync** (done): iCloud through SyncEngine, the editor following changes
+   made elsewhere, moving between roots. Tested on two Macs. The
+   attachments table syncs too, but stays empty until milestone 5.
 5. **Rich content:** attachments and images in the editor, table
-   copy/paste, export to a folder of `.md` files, "back up now"
+   copy/paste, export to a folder of `.md` files, "back up now". The Apple
+   Notes import dropped images; the plan is to re-import later (avoiding
+   duplicate notes).
 6. **iOS/iPadOS**
 
 ## Prerequisites
 - A paid Apple Developer Program team selected in Xcode, for the iCloud
   capability (needed by milestone 4). Done: team WQP64UMR82, bundle ID
   com.ytfc.Breve.
-- CloudKit container: `iCloud.com.ytfc.Breve` (confirmed). Turn it on in
-  milestone 4.
+- CloudKit container: `iCloud.com.ytfc.Breve`, with iCloud (CloudKit) and
+  Push Notifications capabilities, in `Breve/Breve.entitlements`. Done.
