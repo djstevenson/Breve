@@ -4,6 +4,7 @@ import Foundation
 import IssueReporting
 import Observation
 import SQLiteData
+import UniformTypeIdentifiers
 
 /// Identifies a note across both stores. Also used as the note ID passed to the editor's
 /// JavaScript, so edits can be routed to the right note even after switching.
@@ -50,6 +51,8 @@ protocol EditorBridge: AnyObject {
     func reveal(key: String, line: Int, columns: Range<Int>)
     /// Shows a revision read-only, optionally highlighting how it differs from `current`.
     func showRevision(key: String, text: String, current: String, showChanges: Bool)
+    /// Inserts attachment links at the caret, each on its own line.
+    func insertLinks(key: String, links: [String])
     /// Swaps in a change made elsewhere, keeping the cursor. Returns `false`, changing nothing,
     /// if the editor no longer holds `expected` because the user has typed since.
     func replace(key: String, expected: String, text: String) async -> Bool
@@ -84,6 +87,8 @@ final class NoteEditorModel {
     var stats = Stats()
     /// The revision showing instead of the note's text, if any.
     private(set) var shownRevision: ShownRevision?
+    /// A message about attachments for the status bar: progress, a resize, or a problem.
+    private(set) var attachmentStatus: AttachmentStatus?
 
     @ObservationIgnored weak var bridge: EditorBridge? {
         didSet { sendCurrentNote() }
@@ -293,6 +298,126 @@ final class NoteEditorModel {
         guard let reveal = pendingReveal, reveal.note == note, loadedText != nil, let bridge else { return }
         pendingReveal = nil
         bridge.reveal(key: reveal.note.editorKey, line: reveal.line, columns: reveal.columns)
+    }
+
+    // MARK: Attachments
+
+    struct AttachmentStatus: Equatable {
+        var text: String
+        var inProgress = false
+        var isProblem = false
+    }
+
+    /// A file to attach, from the editor (pasted or dropped) or an Open panel.
+    struct IncomingFile: Sendable {
+        var name: String
+        /// The file's type, if known; otherwise it's worked out from `name`.
+        var uti: String?
+        var data: Data
+    }
+
+    @ObservationIgnored private var statusTask: Task<Void, Never>?
+
+    /// Stores files as attachments of the open note (downscaling large images), and returns
+    /// their Markdown links in order. The status bar shows progress, then any resize or problem.
+    func attach(_ files: [IncomingFile], toNoteWithKey key: String) async -> [String] {
+        guard let note = NoteRef(editorKey: key), note == self.note, shownRevision == nil, !files.isEmpty else {
+            return []
+        }
+        let images = files.filter { UTType(filenameExtension: ($0.name as NSString).pathExtension)?.conforms(to: .image) ?? false
+            || ($0.uti.flatMap(UTType.init)?.conforms(to: .image) ?? false) }
+        let progress: String
+        if files.count > 1 {
+            progress = String(localized: "Adding \(files.count) files…")
+        } else if images.count == 1 {
+            progress = String(localized: "Adding photo…")
+        } else {
+            progress = String(localized: "Adding “\(files[0].name)”…")
+        }
+        showStatus(AttachmentStatus(text: progress, inProgress: true), for: nil)
+
+        var links: [String] = []
+        var resizes: [(name: String, resize: PreparedAttachment.Resize)] = []
+        var problems: [String] = []
+        for file in files {
+            do {
+                // Downscaling a large photo takes a moment; keep it off the main thread.
+                let prepared = try await Task.detached {
+                    try Attachment.prepare(data: file.data, filename: file.name, uti: file.uti)
+                }.value
+                let attachment = try await databases[note.store].write { db in
+                    try Attachment.add(prepared, to: note.id, db: db)
+                }
+                links.append(attachment.markdownLink)
+                if let resize = prepared.resize { resizes.append((file.name, resize)) }
+            } catch AttachmentError.tooLarge(let bytes) {
+                problems.append(String(
+                    localized: "“\(file.name)” is too large to attach (\(Self.size(bytes)); the limit is \(Self.size(Attachment.maximumBytes)))."
+                ))
+            } catch {
+                reportIssue(error)
+                problems.append(String(localized: "Couldn't attach “\(file.name)”."))
+            }
+        }
+
+        if let problem = problems.first {
+            showStatus(AttachmentStatus(text: problem, isProblem: true), for: .seconds(10))
+        } else if resizes.count == 1, let (name, resize) = resizes.first {
+            let from = "\(resize.originalSize.width) × \(resize.originalSize.height)"
+            let to = "\(resize.newSize.width) × \(resize.newSize.height)"
+            showStatus(
+                AttachmentStatus(text: String(
+                    localized: "Resized \(name): \(from) → \(to) (\(Self.size(resize.originalBytes)) → \(Self.size(resize.newBytes)))"
+                )),
+                for: .seconds(8)
+            )
+        } else if resizes.count > 1 {
+            let before = resizes.reduce(0) { $0 + $1.resize.originalBytes }
+            let after = resizes.reduce(0) { $0 + $1.resize.newBytes }
+            showStatus(
+                AttachmentStatus(text: String(
+                    localized: "Resized \(resizes.count) images to fit \(Attachment.maximumImageDimension) px (\(Self.size(before)) → \(Self.size(after)))"
+                )),
+                for: .seconds(8)
+            )
+        } else {
+            showStatus(nil, for: nil)
+        }
+        return links
+    }
+
+    /// Note › Attach File…: choose files, then attach them at the caret.
+    func chooseFilesToAttach() {
+        guard let note, shownRevision == nil else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = String(localized: "Attach")
+        guard panel.runModal() == .OK else { return }
+        let files = panel.urls.compactMap { url -> IncomingFile? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            let uti = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.identifier
+            return IncomingFile(name: url.lastPathComponent, uti: uti, data: data)
+        }
+        Task {
+            let links = await attach(files, toNoteWithKey: note.editorKey)
+            if !links.isEmpty { bridge?.insertLinks(key: note.editorKey, links: links) }
+        }
+    }
+
+    private func showStatus(_ status: AttachmentStatus?, for duration: Duration?) {
+        statusTask?.cancel()
+        attachmentStatus = status
+        guard let duration else { return }
+        statusTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            self?.attachmentStatus = nil
+        }
+    }
+
+    private static func size(_ bytes: Int) -> String {
+        Int64(bytes).formatted(.byteCount(style: .file))
     }
 
     // MARK: Messages from the editor

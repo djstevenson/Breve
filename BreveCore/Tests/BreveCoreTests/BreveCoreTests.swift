@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import Testing
 
 @testable import BreveCore
@@ -962,5 +964,126 @@ extension TreeNode {
       #expect(try NoteTag.all.fetchAll(db).count == 1)
     }
     #expect(try source.read { db in try Note.all.fetchAll(db) }.isEmpty)
+  }
+}
+
+/// An image of the given size, encoded as `type` (e.g. PNG or JPEG), opaque unless `alpha`.
+private func makeImage(width: Int, height: Int, type: UTType = .png, alpha: Bool = false) throws -> Data {
+  let context = try #require(CGContext(
+    data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+    bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue
+  ))
+  context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: alpha ? 0.5 : 1))
+  context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+  let image = try #require(context.makeImage())
+  let data = NSMutableData()
+  let destination = try #require(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+  CGImageDestinationAddImage(destination, image, nil)
+  #expect(CGImageDestinationFinalize(destination))
+  return data as Data
+}
+
+private func pixelSize(of data: Data) throws -> PixelSize {
+  let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+  let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+  return PixelSize(
+    width: try #require(properties[kCGImagePropertyPixelWidth] as? Int),
+    height: try #require(properties[kCGImagePropertyPixelHeight] as? Int)
+  )
+}
+
+@Suite struct AttachmentTests {
+  @Test func smallImageIsKeptAsItIs() throws {
+    let png = try makeImage(width: 800, height: 600)
+    let prepared = try Attachment.prepare(data: png, filename: "Screenshot.png")
+    #expect(prepared.data == png)
+    #expect(prepared.filename == "Screenshot.png")
+    #expect(prepared.uti == UTType.png.identifier)
+    #expect(prepared.resize == nil)
+  }
+
+  @Test func largePhotoIsDownscaledToJPEG() throws {
+    let photo = try makeImage(width: 4000, height: 3000, type: .jpeg)
+    let prepared = try Attachment.prepare(data: photo, filename: "IMG_1234.HEIC", uti: UTType.jpeg.identifier)
+    #expect(prepared.filename == "IMG_1234.jpeg")
+    #expect(prepared.uti == UTType.jpeg.identifier)
+    #expect(try pixelSize(of: prepared.data) == PixelSize(width: 2000, height: 1500))
+    #expect(prepared.resize?.originalSize == PixelSize(width: 4000, height: 3000))
+    #expect(prepared.resize?.newSize == PixelSize(width: 2000, height: 1500))
+    #expect(prepared.resize?.originalBytes == photo.count)
+  }
+
+  @Test func largeTransparentImageStaysPNG() throws {
+    let png = try makeImage(width: 3000, height: 1000, alpha: true)
+    let prepared = try Attachment.prepare(data: png, filename: "diagram.png")
+    #expect(prepared.uti == UTType.png.identifier)
+    #expect(try pixelSize(of: prepared.data) == PixelSize(width: 2000, height: 667))
+  }
+
+  @Test func otherFilesAreKeptAndTyped() throws {
+    let pdf = Data("%PDF-1.4 not really".utf8)
+    let prepared = try Attachment.prepare(data: pdf, filename: "Manual.pdf")
+    #expect(prepared.data == pdf)
+    #expect(prepared.uti == UTType.pdf.identifier)
+    #expect(prepared.resize == nil)
+  }
+
+  @Test func tooLargeIsRefused() {
+    let big = Data(count: Attachment.maximumBytes + 1)
+    #expect(throws: AttachmentError.tooLarge(bytes: Attachment.maximumBytes + 1)) {
+      try Attachment.prepare(data: big, filename: "huge.zip")
+    }
+  }
+
+  @Test func addAndLink() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# Trip", db: db)
+      let image = try Attachment.add(try Attachment.prepare(data: try makeImage(width: 10, height: 10), filename: "a [1].png"), to: note.id, db: db)
+      let file = try Attachment.add(try Attachment.prepare(data: Data("x".utf8), filename: "notes.pdf"), to: note.id, db: db)
+      #expect(image.isImage)
+      #expect(!file.isImage)
+      #expect(image.markdownLink == "![a \\[1\\].png](breve-attachment://\(image.id.uuidString))")
+      #expect(file.markdownLink == "[notes.pdf](breve-attachment://\(file.id.uuidString))")
+      let text = "# Trip\n\(image.markdownLink)\n\(file.markdownLink)\n\(image.markdownLink)"
+      #expect(Attachment.ids(in: text) == [image.id, file.id])
+      // Deleted with the note.
+      try Note.find(note.id).delete().execute(db)
+      #expect(try Attachment.all.fetchAll(db).isEmpty)
+    }
+  }
+
+  @Test func restoreAsNewNoteCopiesAttachments() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let note = try Note.create(in: nil, body: "# Trip", db: db)
+      let image = try Attachment.add(try Attachment.prepare(data: try makeImage(width: 10, height: 10), filename: "beach.png"), to: note.id, db: db)
+      try Note.updateBody(note.id, to: "# Trip\n\(image.markdownLink)", db: db)
+      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
+      let revision = try #require(try NoteRevision.all.fetchOne(db))
+
+      let copy = try #require(try Note.createFromRevision(revision.id, deviceName: "A", db: db))
+      let copied = try #require(try Attachment.where { $0.noteID.eq(copy.id) }.fetchOne(db))
+      #expect(copied.id != image.id)
+      #expect(copied.data == image.data)
+      #expect(try Note.find(copy.id).fetchOne(db)?.body == "# Trip\n\(copied.markdownLink)")
+      // The copy survives the original note being deleted.
+      try Note.find(note.id).delete().execute(db)
+      #expect(try Attachment.find(copied.id).fetchOne(db) != nil)
+    }
+  }
+
+  @Test func attachmentsMoveWithTheirNote() throws {
+    let source = try makeDatabase()
+    let destination = try makeDatabase()
+    let (noteID, attachmentID) = try source.write { db in
+      let note = try Note.create(in: nil, body: "# Trip", db: db)
+      let image = try Attachment.add(try Attachment.prepare(data: try makeImage(width: 10, height: 10), filename: "beach.png"), to: note.id, db: db)
+      return (note.id, image.id)
+    }
+    try Transfer.move(notes: [noteID], folders: [], from: source, to: destination, into: nil)
+    #expect(try destination.read { db in try Attachment.find(attachmentID).fetchOne(db)?.noteID } == noteID)
+    #expect(try source.read { db in try Attachment.all.fetchAll(db) }.isEmpty)
   }
 }

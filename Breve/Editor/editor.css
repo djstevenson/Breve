@@ -101,3 +101,32 @@ html, body {
 #preview img { max-width: 100%; }
 #preview .task-list-item { list-style: none; }
 #preview .task-list-item input { margin: 0 0.4em 0 -1.4em; vertical-align: middle; }
+
+/* Attachments: images fit the preview column; in the editor, a thumbnail or a file chip
+   sits under the line that links to it. */
+#preview img { max-width: 100%; height: auto; }
+.cm-attachment { padding: 2px 0 6px; cursor: default; }
+.cm-attachment-image img {
+  display: block;
+  max-height: 160px;
+  max-width: min(100%, 480px);
+  border-radius: 4px;
+  border: 1px solid var(--breve-separator);
+}
+.cm-attachment-file, .cm-attachment-missing {
+  display: inline-block;
+  padding: 2px 8px;
+  margin: 2px 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--breve-separator);
+  font-family: -apple-system, sans-serif;
+  font-size: 12px;
+}
+
+/* Files dragged over the editor: outline it, and make CodeMirror's drop caret easy to see. */
+.cm-editor.cm-drop-target {
+  outline: 2px solid AccentColor;
+  outline-offset: -2px;
+  background: color-mix(in srgb, AccentColor 6%, transparent);
+}
+.cm-editor .cm-dropCursor { border-left: 2px solid AccentColor; }

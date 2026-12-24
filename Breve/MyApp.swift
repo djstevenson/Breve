@@ -152,6 +152,9 @@ struct InspectorCommands: Commands {
             Button("Add Tag…") { model?.requestAddTag() }
                 .keyboardShortcut("t", modifiers: [.command, .control])
                 .disabled(model?.selectedNotes.isEmpty ?? true)
+            Button("Attach File…") { editor?.chooseFilesToAttach() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(editor?.note == nil || editor?.shownRevision != nil)
             Divider()
             Button("Save Version") { editor?.saveVersion() }
                 .keyboardShortcut("s")
