@@ -101,12 +101,12 @@ public enum Transfer {
     }
 
     /// Deletes everything from the source store. Deleting a note deletes its revisions, tag
-    /// links and attachments; notes go before their folders.
+    /// links and attachments. Folders are marked for deletion, and go when
+    /// `Folder.purgePendingDeletions` runs (see `Folder.trash`).
     func delete(_ db: Database) throws {
       let noteIDs = notes.map(\.id)
       try Note.where { $0.id.in(noteIDs) }.delete().execute(db)
-      let folderIDs = folders.map(\.id)
-      try Folder.where { $0.id.in(folderIDs) }.delete().execute(db)
+      try Folder.markForDeletion(folders.map(\.id), db: db)
     }
   }
 }

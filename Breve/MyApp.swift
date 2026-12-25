@@ -38,9 +38,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         // Push notifications can be delayed, or blocked on some networks, so also catch up
         // whenever Breve comes to the front. Failures (e.g. offline) are retried by the
-        // engine's own scheduling, so they aren't reported here.
-        guard let syncEngine else { return }
-        Task { try? await syncEngine.fetchChanges() }
+        // engine's own scheduling, so they aren't reported here. Then finish deleting any
+        // folders that were waiting (this also runs at launch, which activates the app).
+        let syncEngine = self.syncEngine
+        Task {
+            try? await syncEngine?.fetchChanges()
+            FolderPurge.purgeAll()
+        }
     }
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
@@ -68,6 +72,43 @@ enum SyncSoon {
             // Failures (e.g. offline) are retried by the engine's own scheduling.
             try? await syncEngine.sendChanges()
         }
+    }
+}
+
+/// Finishes deleting folders (`Folder.purgePendingDeletions`). Deleting a folder only marks it,
+/// with its notes trashed: iCloud refuses to delete a folder while a note there still refers to
+/// it, so in iCloud the folder goes once the notes' changes have been sent.
+@MainActor
+enum FolderPurge {
+    /// After folders were deleted or moved out of `store`.
+    static func afterDeleting(in store: StoreKind) {
+        @Dependency(\.breveSyncEngine) var syncEngine
+        guard store == .iCloud, let syncEngine else {
+            purge(store)
+            return
+        }
+        Task {
+            // If this fails (e.g. offline), the folders stay hidden and go at a later purge.
+            try? await syncEngine.sendChanges()
+            if purge(.iCloud) { SyncSoon.send() }
+        }
+    }
+
+    /// Both stores: at launch and whenever Breve comes to the front.
+    static func purgeAll() {
+        let changedICloud = purge(.iCloud)
+        purge(.local)
+        if changedICloud { SyncSoon.send() }
+    }
+
+    /// Returns whether anything changed.
+    @discardableResult
+    private static func purge(_ store: StoreKind) -> Bool {
+        @Dependency(\.breveDatabases) var databases
+        let result = withErrorReporting {
+            try databases[store].write { db in try Folder.purgePendingDeletions(db: db) }
+        }
+        return (result?.deleted ?? 0) + (result?.waiting ?? 0) > 0
     }
 }
 

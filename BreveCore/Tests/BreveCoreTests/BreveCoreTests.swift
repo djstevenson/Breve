@@ -793,7 +793,9 @@ extension TreeNode {
     try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
     try database.write { db in try installTriggers(db) }
     let (folderID, noteID) = try database.write { db in
-      let folder = try Folder.create(named: "Recipes", in: nil, db: db)
+      // SQL rather than Folder.create: this schema predates later folder columns.
+      let folder = (id: UUID(), name: "Recipes")
+      try #sql("INSERT INTO \"folders\" (\"id\", \"name\") VALUES (\(bind: folder.id), \(bind: folder.name))").execute(db)
       let note = try Note.create(in: folder.id, body: "# Pancakes\n\nflour and eggs", db: db)
       try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
       try Note.addTag(named: "breakfast", to: note.id, db: db)
@@ -1276,6 +1278,59 @@ private func pixelSize(of data: Data) throws -> PixelSize {
       try Note.find(trip).update { $0.isTrashed = true }.execute(db)
       try Note.find(other).update { $0.isTrashed = true }.execute(db)
       #expect(try Import.matchingNotes(for: restore, db: db).map(\.id) == [renamed])
+    }
+  }
+}
+
+@Suite struct FolderDeletionTests {
+  @Test func trashHidesFoldersUntilPurged() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let parent = try Folder.create(named: "Work", in: nil, db: db)
+      let child = try Folder.create(named: "Old", in: parent.id, db: db)
+      let note = try Note.create(in: child.id, body: "# Report", db: db)
+      try Folder.trash(parent.id, db: db)
+
+      // Hidden, but still there, so the notes' changes can reach iCloud first.
+      #expect(try Folder.all.fetchAll(db).isEmpty)
+      #expect(try Folder.unscoped.where(\.isPendingDeletion).fetchCount(db) == 2)
+      let trashed = try #require(try Note.find(note.id).fetchOne(db))
+      #expect(trashed.isTrashed && trashed.folderID == nil)
+
+      #expect(try Folder.purgePendingDeletions(db: db) == .init(deleted: 2, waiting: 0))
+      #expect(try Folder.unscoped.fetchCount(db) == 0)
+      // Nothing left to do.
+      #expect(try Folder.purgePendingDeletions(db: db) == .init())
+    }
+  }
+
+  @Test func purgeKeepsWhatArrivedAfterTheDelete() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let folder = try Folder.create(named: "Work", in: nil, db: db)
+      try Folder.trash(folder.id, db: db)
+      // Meanwhile, on another Mac: a note and a subfolder added to the folder.
+      let note = try Note.create(in: folder.id, body: "# Added elsewhere", db: db)
+      let subfolder = try Folder.create(named: "New", in: folder.id, db: db)
+
+      #expect(try Folder.purgePendingDeletions(db: db) == .init(deleted: 0, waiting: 1))
+      let kept = try #require(try Note.find(note.id).fetchOne(db))
+      #expect(kept.folderID == nil && !kept.isTrashed)
+      #expect(try Folder.find(subfolder.id).fetchOne(db)?.parentID == nil)
+
+      // Next pass, once those changes have been sent.
+      #expect(try Folder.purgePendingDeletions(db: db) == .init(deleted: 1, waiting: 0))
+      #expect(try Folder.all.fetchAll(db).map(\.id) == [subfolder.id])
+    }
+  }
+
+  @Test func pendingFoldersDontCountForNames() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let old = try Folder.create(named: "Apple Notes", in: nil, db: db)
+      try Folder.trash(old.id, db: db)
+      let result = try Import.write(ImportFolder(name: "Notes"), named: "Apple Notes", deviceName: "Import", db: db)
+      #expect(result.folderName == "Apple Notes")
     }
   }
 }

@@ -50,8 +50,10 @@
   tree doesn't load bodies); it's never edited directly.
 - **Sorting:** folders by name, then notes by title (Finder-style ordering).
 - **Trash:** trashing a note sets `isTrashed`. Trashing a folder trashes the
-  notes inside (moving them to the top level) and deletes the folder and its
-  subfolders, explicitly, since `parentID` isn't a foreign key.
+  notes inside (moving them to the top level) and marks the folder and its
+  subfolders for deletion (see Sync: deleting folders is two steps). There's
+  no Trash view yet: trashed notes are kept but can't be seen, put back or
+  deleted for good.
 - **Missing parents:** a folder whose parent is gone (deleted on another
   Mac) shows at the top level, and a note whose folder is deleted moves to
   the top level rather than being deleted with it.
@@ -68,9 +70,17 @@
   records the current text, then records the restored text, so a restore can
   be undone. Pruning comes later because revisions use iCloud storage.
 - **Attachments** are stored in their own table so note rows stay small. The
-  Markdown refers to them as `![](breve-attachment://<uuid>)`. The WKWebView
-  serves them through a `WKURLSchemeHandler`. SQLiteData syncs `Data`
-  columns in their own table (confirmed in its docs).
+  Markdown refers to them as `![name](breve-attachment://<uuid>)` (images) or
+  `[name](breve-attachment://<uuid>)` (other files). Links are looked up by
+  ID in either store, so a copied link keeps working. The WKWebView serves
+  them through a `WKURLSchemeHandler`. SQLiteData syncs `Data` columns as
+  CloudKit assets.
+- An attachment lives as long as its note. Removing its link keeps it, so
+  Undo and old revisions still show it; cleaning up unlinked attachments
+  comes later. Restore as New Note copies the attachments it links to.
+- Images whose longer side is over 2,000 px are downscaled (JPEG at 0.85, or
+  PNG with transparency; GIFs are kept); the status bar says so. Files over
+  50 MB are refused.
 
 ## Editor
 - CodeMirror 6, `@codemirror/lang-markdown` with GFM, bundled with esbuild
@@ -91,7 +101,11 @@
 - Tables: copying puts Markdown, tab-separated text and HTML on the
   pasteboard. Pasting tab-separated text (from Numbers or Excel) creates a
   Markdown table.
-- Images: drag and drop or paste creates an attachment row and inserts a link
+- Attachments: paste, drag and drop, or Note › Attach File… (⇧⌘A) stores the
+  file and inserts its link on its own line. Pasted text that comes with a
+  picture of itself (Numbers, Word) pastes as text. Images show as
+  thumbnails under their line in the editor and inline in Preview; files
+  show as a 📎 chip. Double-click opens Quick Look.
 - Revisions: `breve.showRevision` shows an old version read-only. With Show
   Changes, `@codemirror/merge`'s unified view shows the current text with
   changes since that version (red removed, green added, old → new); the
@@ -122,9 +136,18 @@ the match in the editor. Searches query both databases and merge the results.
 - Notes HTML (one `<div>` per line, nested `<ul>` inside `<ul>`, tables
   without header rows) is converted by our own converter
   (`EditorWeb/src/import.js`) in a hidden WKWebView. Tables become GFM
-  tables with the first row as header. Images and other attachments are
-  removed and listed in the summary. Locked notes are skipped. Inline
+  tables with the first row as header. Locked notes are skipped. Inline
   `#tags` stay as text; no Breve tags are created.
+- Images come inline in the HTML (`data:` URLs) and become attachments where
+  they were. Other files aren't in the HTML: the script lists each note's
+  attachments and has Notes save them, and they're linked at the end of the
+  note. Notes doesn't expose every attachment: unnamed ones (link previews,
+  scans) can't be saved, and some PDFs aren't listed at all.
+- File › Restore Images and Files from Apple Notes… puts them back into notes
+  imported before Breve kept them: matched by creation time (to the second)
+  and title, in place for unedited notes, after their line or at the end for
+  edited ones. Both databases are backed up first, revisions are recorded,
+  and running it again adds nothing.
 - Obsidian import was dropped: nothing important lives only there.
 
 ## Sync (done)
@@ -142,6 +165,15 @@ the match in the editor. Searches query both databases and merge the results.
   that's frontmost on the other Mac in a second or two; in the background,
   low-priority pushes and App Nap can delay them until Breve is next
   activated.
+- **Deleting folders is two steps.** iCloud refuses to delete a folder while
+  a note there still refers to it (for example when the note's own change
+  failed in the same batch), and SQLiteData then restores the folder. So
+  deleting marks the folders `isPendingDeletion` (hidden everywhere, and
+  synced) and trashes their notes; `Folder.purgePendingDeletions` deletes
+  them after the next upload, at launch and when Breve becomes active. A
+  refused delete brings the folder back still marked, so it stays hidden
+  and goes next time. Anything added to such a folder from another Mac in
+  the meantime moves to the top level.
 - **Incoming changes in the editor:** the open note's text is observed.
   With nothing waiting to be saved, a change from another Mac (or another
   window) is swapped in place, keeping the cursor, scroll and undo history.
@@ -209,12 +241,10 @@ sidebar and the note pane.
    revision history, Quick Open. The command palette is deferred until
    after sync.
 4. **Sync** (done): iCloud through SyncEngine, the editor following changes
-   made elsewhere, moving between roots. Tested on two Macs. The
-   attachments table syncs too, but stays empty until milestone 5.
-5. **Rich content:** attachments and images in the editor, table
-   copy/paste, export to a folder of `.md` files, "back up now". The Apple
-   Notes import dropped images; the plan is to re-import later (avoiding
-   duplicate notes).
+   made elsewhere, moving between roots. Tested on two Macs.
+5. **Rich content:** attachments and images (done: paste, drop, Attach
+   File, thumbnails, Quick Look, Apple Notes images and files), table
+   copy/paste, export to a folder of `.md` files, "back up now".
 6. **iOS/iPadOS**
 
 ## Prerequisites
