@@ -2,14 +2,23 @@ import AppKit
 import BreveCore
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 /// Drives the Import from Apple Notes sheet: installing the reader script, choosing folders,
-/// reading and converting notes, and writing them into a store.
+/// reading and converting notes, and writing them into a store. The same sheet restores the
+/// images of notes imported before Breve kept them.
 ///
 /// Nothing is written until every chosen note has been read and converted, and then it's
-/// written in one transaction, so cancelling (or a failure) leaves Breve unchanged.
+/// written in one transaction (per store), so cancelling (or a failure) leaves Breve unchanged.
 @Observable
 final class AppleNotesImportModel {
+    enum Purpose {
+        /// Import notes into a new folder.
+        case importNotes
+        /// Put images back into notes imported earlier (`Import.restoreImages`).
+        case restoreImages
+    }
+
     enum Phase {
         case checking
         /// The reader script isn't installed (or is an older version).
@@ -17,6 +26,7 @@ final class AppleNotesImportModel {
         case choosingFolders
         case importing
         case finished(Summary)
+        case restored(RestoreSummary)
         case failed(String, canRetry: Bool)
     }
 
@@ -36,11 +46,41 @@ final class AppleNotesImportModel {
         var unreadable = 0
         var unconvertible = 0
         var tables = 0
+        var imagesImported = 0
         var imagesRemoved = 0
-        /// Titles of notes that had images removed, so they can be fixed by hand.
+        var filesImported = 0
+        var filesFailed = 0
+        /// Titles of notes missing images or files that couldn't be imported, so they can be
+        /// fixed by hand.
         var notesWithImagesRemoved: [String] = []
         var attachmentsOmitted = 0
     }
+
+    /// What Restore Images and Files did, counted over both stores.
+    struct RestoreSummary {
+        /// Apple notes with images or files.
+        var notesWithImages = 0
+        /// Unedited notes replaced by the version with images.
+        var notesReplaced = 0
+        var imagesReplaced = 0
+        /// Edited notes that got images.
+        var notesPlaced = 0
+        var imagesInContext = 0
+        var imagesAppended = 0
+        var notesAlreadyRestored = 0
+        /// Images that couldn't be read or attached.
+        var imagesFailed = 0
+        /// Files added at the end of notes.
+        var filesAdded = 0
+        /// Files that couldn't be read or attached.
+        var filesFailed = 0
+        /// Titles of Apple notes with images that no Breve note matched.
+        var unmatched: [String] = []
+        /// Where the databases were copied before changing them.
+        var backupFolder: URL?
+    }
+
+    let purpose: Purpose
 
     private(set) var phase = Phase.checking
     private(set) var rows: [FolderRow] = []
@@ -60,6 +100,10 @@ final class AppleNotesImportModel {
     @ObservationIgnored @Dependency(\.breveDatabases) private var databases
     @ObservationIgnored private let reader = AppleNotesReader()
     @ObservationIgnored private var importTask: Task<Void, Never>?
+
+    init(purpose: Purpose = .importNotes) {
+        self.purpose = purpose
+    }
 
     var selectedNoteCount: Int {
         rows.filter { selectedFolderIDs.contains($0.id) }.reduce(0) { $0 + $1.folder.noteCount }
@@ -103,7 +147,12 @@ final class AppleNotesImportModel {
         phase = .importing
         importTask = Task {
             do {
-                phase = .finished(try await runImport(chosen: chosen, allFolders: allFolders, into: store))
+                switch purpose {
+                case .importNotes:
+                    phase = .finished(try await runImport(chosen: chosen, allFolders: allFolders, into: store))
+                case .restoreImages:
+                    phase = .restored(try await runRestore(chosen: chosen))
+                }
             } catch is CancellationError {
                 phase = .choosingFolders
             } catch {
@@ -122,46 +171,134 @@ final class AppleNotesImportModel {
 
     // MARK: Importing
 
-    private func runImport(
-        chosen: [NotesFolderInfo],
-        allFolders: [NotesFolderInfo],
-        into store: StoreKind
-    ) async throws -> Summary {
-        let converter = HTMLToMarkdownConverter()
-        var summary = Summary(folderID: UUID(), folderName: "", store: store)
-        var notesByFolder: [String: [ImportedNote]] = [:]
+    /// A note read from Notes and converted.
+    private struct ReadNote {
+        let source: NotesNoteData
+        let converted: ConvertedNote
+        /// `converted.images`, ready to attach; `nil` for one that can't be.
+        let images: [PreparedAttachment?]
+        /// Attached files other than images (which come with the HTML), ready to attach.
+        var files: [PreparedAttachment] = []
+        /// Files that couldn't be read or are too large.
+        var filesFailed = 0
+    }
 
+    /// What was read from the chosen folders.
+    private struct ReadResult {
+        var notesByFolder: [String: [ReadNote]] = [:]
+        var locked = 0
+        var unreadable = 0
+        var unconvertible = 0
+    }
+
+    /// Reads and converts the notes in the chosen folders, updating the progress.
+    private func readNotes(in chosen: [NotesFolderInfo]) async throws -> ReadResult {
+        let converter = HTMLToMarkdownConverter()
+        var result = ReadResult()
         for folder in chosen {
             currentFolderName = folder.name
             let doneBefore = notesDone
             let contents = try await reader.contents(ofFolder: folder.id) { read in
                 Task { @MainActor in self.notesDone = doneBefore + read }
             }
-            summary.locked += contents.lockedCount
-            summary.unreadable += contents.failedCount
+            result.locked += contents.lockedCount
+            result.unreadable += contents.failedCount
 
             let converted = try await converter.convert(contents.notes.map(\.html))
-            var notes: [ImportedNote] = []
-            for (source, result) in zip(contents.notes, converted) {
-                guard let result else {
-                    summary.unconvertible += 1
+            let attachmentNames = try await reader.attachmentNames(inFolder: folder.id)
+            var notes: [ReadNote] = []
+            for (source, note) in zip(contents.notes, converted) {
+                guard let note else {
+                    result.unconvertible += 1
                     continue
                 }
-                notes.append(
-                    ImportedNote(markdown: result.markdown, createdAt: source.createdAt, modifiedAt: source.modifiedAt)
-                )
-                summary.tables += result.tables
-                summary.attachmentsOmitted += result.attachments
-                if result.images > 0 {
-                    summary.imagesRemoved += result.images
-                    let title = deriveTitle(from: result.markdown)
-                    summary.notesWithImagesRemoved.append(title.isEmpty ? String(localized: "Untitled") : title)
+                var read = ReadNote(source: source, converted: note, images: await Self.prepare(note.images))
+                // Files aren't in the HTML; Notes saves each one for us.
+                for (index, name) in (attachmentNames[source.id] ?? []).enumerated() where Self.isFile(name) {
+                    try Task.checkCancellation()
+                    guard let data = try? await reader.attachmentData(noteID: source.id, index: index),
+                        let prepared = await Self.prepare(file: data, named: name)
+                    else {
+                        read.filesFailed += 1
+                        continue
+                    }
+                    read.files.append(prepared)
                 }
+                notes.append(read)
             }
-            notesByFolder[folder.id] = notes
+            result.notesByFolder[folder.id] = notes
             notesDone = doneBefore + folder.noteCount
         }
         try Task.checkCancellation()
+        return result
+    }
+
+    /// Prepares a note's images to attach (downscaling large ones), off the main thread.
+    private static func prepare(_ images: [ConvertedNote.Image]) async -> [PreparedAttachment?] {
+        guard !images.isEmpty else { return [] }
+        return await Task.detached {
+            images.enumerated().map { index, image in
+                guard !image.data.isEmpty else { return nil }
+                let type = UTType(mimeType: image.mimeType) ?? .png
+                let name = "Image \(index + 1).\(type.preferredFilenameExtension ?? "png")"
+                return try? Attachment.prepare(data: image.data, filename: name, uti: type.identifier)
+            }
+        }.value
+    }
+
+    /// Whether an attachment is a file to fetch: images come with the HTML, and attachments
+    /// without a name (link previews…) have no file.
+    private static func isFile(_ name: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        let type = UTType(filenameExtension: (name as NSString).pathExtension)
+        return !(type?.conforms(to: .image) ?? false)
+    }
+
+    /// Prepares a file to attach, off the main thread; `nil` if it's empty or too large.
+    private static func prepare(file data: Data, named name: String) async -> PreparedAttachment? {
+        guard !data.isEmpty else { return nil }
+        return await Task.detached { try? Attachment.prepare(data: data, filename: name) }.value
+    }
+
+    private static func title(of markdown: String) -> String {
+        let title = deriveTitle(from: markdown)
+        return title.isEmpty ? String(localized: "Untitled") : title
+    }
+
+    private func runImport(
+        chosen: [NotesFolderInfo],
+        allFolders: [NotesFolderInfo],
+        into store: StoreKind
+    ) async throws -> Summary {
+        let read = try await readNotes(in: chosen)
+        var summary = Summary(folderID: UUID(), folderName: "", store: store)
+        summary.locked = read.locked
+        summary.unreadable = read.unreadable
+        summary.unconvertible = read.unconvertible
+
+        var notesByFolder: [String: [ImportedNote]] = [:]
+        for (folderID, notes) in read.notesByFolder {
+            notesByFolder[folderID] = notes.map { note in
+                summary.tables += note.converted.tables
+                summary.attachmentsOmitted += note.converted.attachments
+                let attached = note.images.compactMap { $0 }.count
+                let removed = note.converted.imagesDropped + note.images.count - attached
+                summary.imagesImported += attached
+                summary.imagesRemoved += removed
+                summary.filesImported += note.files.count
+                summary.filesFailed += note.filesFailed
+                if removed > 0 || note.filesFailed > 0 {
+                    summary.notesWithImagesRemoved.append(Self.title(of: note.converted.markdownWithoutImages))
+                }
+                return ImportedNote(
+                    markdown: note.converted.markdown,
+                    createdAt: note.source.createdAt,
+                    modifiedAt: note.source.modifiedAt,
+                    images: note.images,
+                    files: note.files
+                )
+            }
+        }
 
         let root = Self.importTree(folders: allFolders, notes: notesByFolder)
         let (name, source) = (Self.folderName, Self.revisionSource)
@@ -171,6 +308,68 @@ final class AppleNotesImportModel {
         summary.folderID = result.folderID
         summary.folderName = result.folderName
         summary.imported = result.noteCount
+        return summary
+    }
+
+    /// Puts images back into notes imported earlier, in both stores, after backing them up.
+    private func runRestore(chosen: [NotesFolderInfo]) async throws -> RestoreSummary {
+        let read = try await readNotes(in: chosen)
+        let withAttachments = read.notesByFolder.values.joined().filter {
+            !$0.images.isEmpty || !$0.files.isEmpty || $0.filesFailed > 0
+        }
+        var summary = RestoreSummary(notesWithImages: withAttachments.count)
+        summary.imagesFailed = withAttachments.reduce(0) { $0 + $1.images.filter { $0 == nil }.count }
+        summary.filesFailed = withAttachments.reduce(0) { $0 + $1.filesFailed }
+        // Notes none of whose images or files can be attached have nothing to restore.
+        let notes = withAttachments.filter { $0.images.contains { $0 != nil } || !$0.files.isEmpty }
+        guard !notes.isEmpty else { return summary }
+        let sources = notes.map { note in
+            ImageRestoreSource(
+                createdAt: note.source.createdAt,
+                markdown: note.converted.markdown,
+                markdownWithoutImages: note.converted.markdownWithoutImages,
+                images: note.images,
+                files: note.files
+            )
+        }
+
+        // A copy of each database first, as before migrations.
+        let backups = URL.applicationSupportDirectory.appending(path: "Breve/Backups", directoryHint: .isDirectory)
+        let databases = self.databases
+        try await Task.detached {
+            for store in StoreKind.allCases {
+                let name = store == .iCloud ? "synced" : "local"
+                try Backup.copy(of: databases[store], named: "\(name)-before-restoring-attachments", to: backups)
+            }
+        }.value
+        summary.backupFolder = backups
+
+        var matched = Array(repeating: false, count: sources.count)
+        let deviceName = Host.current().localizedName ?? "Mac"
+        for store in StoreKind.allCases {
+            let outcomes = try await databases[store].write { db in
+                try Import.restoreImages(sources, deviceName: deviceName, db: db)
+            }
+            for (index, noteOutcomes) in outcomes.enumerated() {
+                if !noteOutcomes.isEmpty { matched[index] = true }
+                for outcome in noteOutcomes {
+                    switch outcome {
+                    case .replaced(let images, let files):
+                        summary.notesReplaced += 1
+                        summary.imagesReplaced += images
+                        summary.filesAdded += files
+                    case .placed(let inContext, let appended, let files):
+                        summary.notesPlaced += 1
+                        summary.imagesInContext += inContext
+                        summary.imagesAppended += appended
+                        summary.filesAdded += files
+                    case .alreadyRestored:
+                        summary.notesAlreadyRestored += 1
+                    }
+                }
+            }
+        }
+        summary.unmatched = zip(notes, matched).filter { !$1 }.map { Self.title(of: $0.0.converted.markdownWithoutImages) }
         return summary
     }
 

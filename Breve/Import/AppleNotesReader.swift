@@ -144,6 +144,24 @@ actor AppleNotesReader {
         return contents
     }
 
+    /// Names of the attachments of each note in a folder that has any, by note ID. An
+    /// attachment without a name (e.g. a link preview) has "".
+    func attachmentNames(inFolder folderID: String) async throws -> [String: [String]] {
+        let result = try await call("folderattachmentnames", .init(string: folderID))
+        var names: [String: [String]] = [:]
+        for row in result.items {
+            let fields = row.items
+            guard fields.count == 2, let id = fields[0].stringValue else { continue }
+            names[id] = fields[1].items.map { $0.stringValue ?? "" }
+        }
+        return names
+    }
+
+    /// The contents of a note's attachment, by its position in `attachmentNames` (0-based).
+    func attachmentData(noteID: String, index: Int) async throws -> Data {
+        try await call("attachmentdata", .init(string: noteID), .init(int32: Int32(index + 1))).data
+    }
+
     // MARK: Calling the script
 
     /// Calls a handler in the installed script. Handler names are lowercase, as AppleScript

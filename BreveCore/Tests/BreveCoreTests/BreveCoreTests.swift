@@ -1087,3 +1087,195 @@ private func pixelSize(of data: Data) throws -> PixelSize {
     #expect(try source.read { db in try Attachment.all.fetchAll(db) }.isEmpty)
   }
 }
+
+@Suite struct ImportImageTests {
+  let created = Date(timeIntervalSince1970: 1_700_000_000)
+
+  /// A stand-in image; restoring compares data, so it needn't be a real picture.
+  func image(_ index: Int) -> PreparedAttachment {
+    PreparedAttachment(data: Data("image \(index)".utf8), filename: "Image \(index + 1).png", uti: UTType.png.identifier)
+  }
+
+  /// Imports one note, as an earlier import (without images) would have.
+  func importNote(_ markdown: String, at date: Date? = nil, db: Database) throws -> Note.ID {
+    let folder = ImportFolder(name: "Notes", notes: [ImportedNote(markdown: markdown, createdAt: date ?? created, modifiedAt: date ?? created)])
+    let result = try Import.write(folder, named: "Apple Notes", deviceName: "Import", db: db)
+    return try #require(try Note.where { $0.folderID.eq(result.folderID) }.select(\.id).fetchOne(db))
+  }
+
+  func source(_ markdown: String, without plain: String, images: [PreparedAttachment?]) -> ImageRestoreSource {
+    ImageRestoreSource(createdAt: created, markdown: markdown, markdownWithoutImages: plain, images: images)
+  }
+
+  func links(of noteID: Note.ID, db: Database) throws -> [String: String] {
+    let attachments = try Attachment.where { $0.noteID.eq(noteID) }.fetchAll(db)
+    return Dictionary(uniqueKeysWithValues: attachments.map { ($0.filename, $0.markdownLink) })
+  }
+
+  @Test func importStoresImages() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let markdown = "Trip\n\(Import.imagePlaceholder(0))\nEnd \(Import.imagePlaceholder(1))\n"
+      let note = ImportedNote(markdown: markdown, createdAt: created, modifiedAt: created, images: [image(0), nil])
+      let result = try Import.write(ImportFolder(name: "Notes", notes: [note]), named: "Apple Notes", deviceName: "Import", db: db)
+      let stored = try #require(try Note.where { $0.folderID.eq(result.folderID) }.fetchOne(db))
+      let link = try #require(try links(of: stored.id, db: db)["Image 1.png"])
+      // The image that couldn't be prepared is left out.
+      #expect(stored.body == "Trip\n\(link)\nEnd \n")
+      #expect(try NoteRevision.where { $0.noteID.eq(stored.id) }.select(\.body).fetchAll(db) == [stored.body])
+    }
+  }
+
+  @Test func unchangedNoteIsReplaced() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let plain = "Trip\nDay one\n\nDay two\n"
+      let noteID = try importNote(plain, db: db)
+      let restore = source(
+        "Trip\nDay one\n\(Import.imagePlaceholder(0))\nDay two\n\(Import.imagePlaceholder(1))\n",
+        without: plain,
+        images: [image(0), image(1)]
+      )
+      let outcomes = try Import.restoreImages([restore], deviceName: "Mac", now: created.addingTimeInterval(100), db: db)
+      #expect(outcomes == [[.replaced(images: 2, files: 0)]])
+      let links = try links(of: noteID, db: db)
+      let body = try #require(try Note.find(noteID).select(\.body).fetchOne(db))
+      #expect(body == "Trip\nDay one\n\(links["Image 1.png"]!)\nDay two\n\(links["Image 2.png"]!)\n")
+      // The import's revision, then the text before and after restoring (the same here).
+      let revisions = try RevisionSummary.history(of: noteID).fetchAll(db)
+      #expect(revisions.count == 2)
+    }
+  }
+
+  @Test func editedNoteGetsImagesInContextOrAtTheEnd() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let plain = "Trip\nDay one\n\nDay two\n"
+      let noteID = try importNote(plain, db: db)
+      let edited = "Trip\nDay one\nAdded later\nDay 2\n"
+      try Note.updateBody(noteID, to: edited, db: db)
+      try NoteRevision.recordIfChanged(noteID: noteID, deviceName: "Mac", db: db)
+
+      let restore = source(
+        "Trip\nDay one\n\(Import.imagePlaceholder(0))\nDay two\n\(Import.imagePlaceholder(1))\n",
+        without: plain,
+        images: [image(0), image(1)]
+      )
+      let outcomes = try Import.restoreImages([restore], deviceName: "Mac", now: created.addingTimeInterval(100), db: db)
+      #expect(outcomes == [[.placed(inContext: 1, appended: 1, files: 0)]])
+      let links = try links(of: noteID, db: db)
+      let body = try #require(try Note.find(noteID).select(\.body).fetchOne(db))
+      #expect(
+        body == """
+          Trip
+          Day one
+          \(links["Image 1.png"]!)
+          Added later
+          Day 2
+
+          \(Import.restoredAttachmentsHeading)
+          \(links["Image 2.png"]!)
+
+          """
+      )
+    }
+  }
+
+  @Test func runningAgainChangesNothing() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let plain = "Trip\n"
+      let noteID = try importNote(plain, db: db)
+      let restore = source("Trip\n\(Import.imagePlaceholder(0))\n", without: plain, images: [image(0)])
+      _ = try Import.restoreImages([restore], deviceName: "Mac", now: created.addingTimeInterval(100), db: db)
+      let body = try Note.find(noteID).select(\.body).fetchOne(db)
+      let revisions = try NoteRevision.where { $0.noteID.eq(noteID) }.fetchCount(db)
+
+      let again = try Import.restoreImages([restore], deviceName: "Mac", now: created.addingTimeInterval(200), db: db)
+      #expect(again == [[.alreadyRestored]])
+      #expect(try Note.find(noteID).select(\.body).fetchOne(db) == body)
+      #expect(try NoteRevision.where { $0.noteID.eq(noteID) }.fetchCount(db) == revisions)
+      #expect(try Attachment.where { $0.noteID.eq(noteID) }.fetchCount(db) == 1)
+    }
+  }
+
+  func file(_ name: String) -> PreparedAttachment {
+    PreparedAttachment(data: Data("contents of \(name)".utf8), filename: name, uti: UTType.pdf.identifier)
+  }
+
+  @Test func importLinksFilesAtTheEnd() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let notes = [
+        ImportedNote(markdown: "Trip\n\n", createdAt: created, modifiedAt: created, files: [file("Tickets.pdf")]),
+        // A note that's only a PDF.
+        ImportedNote(markdown: "\n", createdAt: created, modifiedAt: created, files: [file("Scan.pdf")]),
+      ]
+      let result = try Import.write(ImportFolder(name: "Notes", notes: notes), named: "Apple Notes", deviceName: "Import", db: db)
+      let stored = try Note.where { $0.folderID.eq(result.folderID) }.fetchAll(db)
+      let links = try Attachment.all.fetchAll(db).reduce(into: [String: String]()) { $0[$1.filename] = $1.markdownLink }
+      #expect(Set(stored.map(\.body)) == ["Trip\n\n\(links["Tickets.pdf"]!)\n", "\(links["Scan.pdf"]!)\n"])
+    }
+  }
+
+  @Test func restoreAddsFilesAtTheEnd() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let plain = "Trip\nDay one\n"
+      let noteID = try importNote(plain, db: db)
+      let restore = ImageRestoreSource(
+        createdAt: created,
+        markdown: "Trip\n\(Import.imagePlaceholder(0))\nDay one\n",
+        markdownWithoutImages: plain,
+        images: [image(0)],
+        files: [file("Tickets.pdf")]
+      )
+      // Unedited: the image where it was, the file at the end.
+      #expect(try Import.restoreImages([restore], deviceName: "Mac", db: db) == [[.replaced(images: 1, files: 1)]])
+      var links = try links(of: noteID, db: db)
+      #expect(
+        try Note.find(noteID).select(\.body).fetchOne(db)
+          == "Trip\n\(links["Image 1.png"]!)\nDay one\n\n\(links["Tickets.pdf"]!)\n"
+      )
+
+      // Edited, with a file it doesn't have yet: added at the end under the heading.
+      let edited = "Trip\nDay one, edited\n"
+      try Note.updateBody(noteID, to: edited, db: db)
+      var withMore = restore
+      withMore.files.append(file("Map.pdf"))
+      #expect(try Import.restoreImages([withMore], deviceName: "Mac", db: db) == [[.placed(inContext: 0, appended: 0, files: 1)]])
+      links = try self.links(of: noteID, db: db)
+      #expect(
+        try Note.find(noteID).select(\.body).fetchOne(db)
+          == "\(edited)\n\(Import.restoredAttachmentsHeading)\n\(links["Map.pdf"]!)\n"
+      )
+      #expect(try Import.restoreImages([withMore], deviceName: "Mac", db: db) == [[.alreadyRestored]])
+    }
+  }
+
+  @Test func matchingByDateAndTitle() throws {
+    let database = try makeDatabase()
+    try database.write { db in
+      let restore = source("Trip\n\(Import.imagePlaceholder(0))\n", without: "Trip\n", images: [image(0)])
+
+      // Created in another second: no match.
+      _ = try importNote("Trip\n", at: created.addingTimeInterval(1), db: db)
+      #expect(try Import.matchingNotes(for: restore, db: db).isEmpty)
+
+      // Renamed, but the only note created in that second (to the second): a match.
+      let renamed = try importNote("Holiday\n", at: created.addingTimeInterval(0.5), db: db)
+      #expect(try Import.matchingNotes(for: restore, db: db).map(\.id) == [renamed])
+
+      // Two notes in that second and neither has the title: ambiguous, so no match.
+      let other = try importNote("Shopping\n", db: db)
+      #expect(try Import.matchingNotes(for: restore, db: db).isEmpty)
+
+      // The title decides when it's there; trashed notes don't count.
+      let trip = try importNote("Trip\nedited\n", db: db)
+      #expect(try Import.matchingNotes(for: restore, db: db).map(\.id) == [trip])
+      try Note.find(trip).update { $0.isTrashed = true }.execute(db)
+      try Note.find(other).update { $0.isTrashed = true }.execute(db)
+      #expect(try Import.matchingNotes(for: restore, db: db).map(\.id) == [renamed])
+    }
+  }
+}

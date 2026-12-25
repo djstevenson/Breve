@@ -55,6 +55,9 @@ struct ContentView: View {
                 model.showImported(folderID: folderID, in: store)
             }
         }
+        .sheet(isPresented: $model.isRestoringImagesFromNotes) {
+            AppleNotesImportView(purpose: .restoreImages)
+        }
         .sheet(isPresented: $model.isShowingQuickOpen) {
             QuickOpenView { note in
                 model.selection = SidebarItem(store: note.store, node: .note(note.id))

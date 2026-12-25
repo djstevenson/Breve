@@ -7,7 +7,7 @@ import Foundation
 /// the script there through a Save panel (which grants Breve permission to write that file).
 nonisolated enum AppleNotesScript {
     /// Bump when `source` changes, so an older installed copy is replaced.
-    static let version = 1
+    static let version = 2
     static let fileName = "Breve Apple Notes Reader.applescript"
 
     // Apple Event codes for calling a script handler ('ascr' / 'psbr' / 'snam').
@@ -102,5 +102,45 @@ nonisolated enum AppleNotesScript {
                 return body of note id noteID
             end tell
         end noteBody
+
+        -- {{note id, {attachment names ("" if none)}}, ...} for the notes in a folder that have attachments
+        on folderAttachmentNames(folderID)
+            tell application id "com.apple.Notes"
+                set out to {}
+                repeat with nt in notes of folder id folderID
+                    try
+                        set atts to attachments of nt
+                        if (count of atts) > 0 then
+                            set attachmentNames to {}
+                            repeat with a in atts
+                                set n to name of a
+                                if n is missing value then set n to ""
+                                set end of attachmentNames to (n as text)
+                            end repeat
+                            set end of out to {id of nt, attachmentNames}
+                        end if
+                    end try
+                end repeat
+                return out
+            end tell
+        end folderAttachmentNames
+
+        -- The contents of a note's attachment (1-based). Notes saves it to a temporary folder,
+        -- which is read and then deleted.
+        on attachmentData(noteID, attachmentIndex)
+            set tempFolder to do shell script "mktemp -d /tmp/breve.XXXXXX"
+            set tempFile to tempFolder & "/attachment"
+            try
+                tell application id "com.apple.Notes"
+                    save attachment attachmentIndex of note id noteID in POSIX file tempFile
+                end tell
+                set fileData to read (POSIX file tempFile) as data
+            on error errorMessage number errorNumber
+                do shell script "rm -rf " & quoted form of tempFolder
+                error errorMessage number errorNumber
+            end try
+            do shell script "rm -rf " & quoted form of tempFolder
+            return fileData
+        end attachmentData
         """
 }

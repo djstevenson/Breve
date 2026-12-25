@@ -15,7 +15,7 @@ public enum AttachmentError: Error, Equatable, Sendable {
 }
 
 /// Width and height in pixels.
-public struct PixelSize: Equatable, Sendable {
+public struct PixelSize: Hashable, Sendable {
   public var width: Int
   public var height: Int
 
@@ -26,9 +26,9 @@ public struct PixelSize: Equatable, Sendable {
 }
 
 /// A file ready to attach: possibly downscaled, with its type worked out.
-public struct PreparedAttachment: Equatable, Sendable {
+public struct PreparedAttachment: Hashable, Sendable {
   /// How an image was made smaller, so the UI can say so.
-  public struct Resize: Equatable, Sendable {
+  public struct Resize: Hashable, Sendable {
     public var originalSize: PixelSize
     public var newSize: PixelSize
     public var originalBytes: Int
@@ -40,6 +40,13 @@ public struct PreparedAttachment: Equatable, Sendable {
   public var uti: String
   /// Set when an image was downscaled (or re-encoded) before storing.
   public var resize: Resize?
+
+  public init(data: Data, filename: String, uti: String, resize: Resize? = nil) {
+    self.data = data
+    self.filename = filename
+    self.uti = uti
+    self.resize = resize
+  }
 }
 
 extension Attachment {
@@ -109,6 +116,18 @@ extension Attachment {
         originalBytes: data.count,
         newBytes: output.length
       )
+    )
+  }
+
+  /// An attachment of a note made from a prepared file, with a new ID.
+  init(prepared: PreparedAttachment, noteID: Note.ID, now: Date) {
+    self.init(
+      id: UUID(),
+      noteID: noteID,
+      filename: prepared.filename,
+      uti: prepared.uti,
+      data: prepared.data,
+      createdAt: now
     )
   }
 

@@ -21,14 +21,28 @@ public struct ImportFolder: Sendable, Hashable {
 
 /// A note read from another app, already converted to Markdown.
 public struct ImportedNote: Sendable, Hashable {
+  /// The text, with a placeholder link for each image (`Import.imagePlaceholder`).
   public var markdown: String
   public var createdAt: Date
   public var modifiedAt: Date
+  /// The images, indexed by placeholder number; `nil` for one that couldn't be prepared,
+  /// whose link is removed.
+  public var images: [PreparedAttachment?]
+  /// Other attached files (PDFs…), linked at the end of the note.
+  public var files: [PreparedAttachment]
 
-  public init(markdown: String, createdAt: Date, modifiedAt: Date) {
+  public init(
+    markdown: String,
+    createdAt: Date,
+    modifiedAt: Date,
+    images: [PreparedAttachment?] = [],
+    files: [PreparedAttachment] = []
+  ) {
     self.markdown = markdown
     self.createdAt = createdAt
     self.modifiedAt = modifiedAt
+    self.images = images
+    self.files = files
   }
 }
 
@@ -41,8 +55,9 @@ public enum Import {
   }
 
   /// Writes `root` into a store as a new top-level folder, keeping its folder hierarchy and
-  /// each note's dates. Every note gets an initial revision, so later edits can be compared
-  /// with what was imported.
+  /// each note's dates. Images and files become attachments of their notes; files are linked
+  /// at the end of the note, as Apple Notes doesn't say where they were. Every note gets an initial
+  /// revision, so later edits can be compared with what was imported.
   ///
   /// Call inside a single write transaction, so a failed import leaves nothing behind.
   ///
@@ -69,13 +84,24 @@ public enum Import {
     func write(_ folder: ImportFolder, named name: String, in parentID: Folder.ID?) throws -> Folder.ID {
       let created = try Folder.create(named: name, in: parentID, db: db)
       for note in folder.notes {
+        let noteID = UUID()
+        let attachments = attachments(for: note.images, noteID: noteID, now: note.createdAt)
+        let files = note.files.map { Attachment(prepared: $0, noteID: noteID, now: note.createdAt) }
+        let body = appendingLinks(
+          to: replacingImagePlaceholders(in: note.markdown, with: attachments),
+          files.map(\.markdownLink)
+        )
         let inserted = try Note.create(
           in: created.id,
-          body: note.markdown,
+          body: body,
+          id: noteID,
           now: note.createdAt,
           modifiedAt: note.modifiedAt,
           db: db
         )
+        for attachment in Array(attachments.values) + files {
+          try Attachment.insert { attachment }.execute(db)
+        }
         try NoteRevision.recordIfChanged(
           noteID: inserted.id,
           deviceName: deviceName,

@@ -97,6 +97,8 @@ struct BreveCommands: Commands {
         CommandGroup(replacing: .importExport) {
             Button("Import from Apple Notes…") { model?.showImportFromNotes() }
                 .disabled(model == nil)
+            Button("Restore Images and Files from Apple Notes…") { model?.showRestoreImagesFromNotes() }
+                .disabled(model == nil)
             Divider()
             Button("Sync Now") {
                 Task {
