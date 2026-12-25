@@ -97,6 +97,8 @@ struct BreveCommands: Commands {
         CommandGroup(replacing: .importExport) {
             Button("Import from Apple Notes…") { model?.showImportFromNotes() }
                 .disabled(model == nil)
+            Button("Restore Images and Files from Apple Notes…") { model?.showRestoreImagesFromNotes() }
+                .disabled(model == nil)
             Divider()
             Button("Sync Now") {
                 Task {
@@ -152,6 +154,9 @@ struct InspectorCommands: Commands {
             Button("Add Tag…") { model?.requestAddTag() }
                 .keyboardShortcut("t", modifiers: [.command, .control])
                 .disabled(model?.selectedNotes.isEmpty ?? true)
+            Button("Attach File…") { editor?.chooseFilesToAttach() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(editor?.note == nil || editor?.shownRevision != nil)
             Divider()
             Button("Save Version") { editor?.saveVersion() }
                 .keyboardShortcut("s")

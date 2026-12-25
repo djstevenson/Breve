@@ -1,24 +1,57 @@
 // Converts Apple Notes HTML to Markdown. Runs in a hidden WKWebView (Breve/Import/import.html).
 //
-// Swift → JS: window.breveImport.convert(htmls) → [{ markdown, images, attachments, tables }]
+// Swift → JS: window.breveImport.convert(htmls) →
+//   [{ markdown, markdownWithoutImages, images: [{ type, data }], imagesDropped, attachments, tables }]
+//
+// Images with their data in the HTML (<img src="data:image/png;base64,…">) are kept: the
+// Markdown has a placeholder link for each, ![Image 1](breve-import-image://0), numbered by
+// position in `images` (base64 `data` and MIME `type`), which Swift replaces with a link to an
+// attachment. `markdownWithoutImages` is the note as imports before images were kept wrote it,
+// to find notes imported then.
 //
 // Apple Notes HTML is regular: one <div> per line (<div><br></div> for a blank line),
 // <h1>–<h3> headings, <b>/<i>/<u>/<strike> inline styles, <ul>/<ol> lists (nested lists are
 // <ul> directly inside <ul>), and tables as <object><table> with a <div> per cell and no
-// header row. Images and other attachments are dropped and counted.
+// header row. Other attachments (and images without data) are dropped and counted.
 
 const BLOCK_TAGS = new Set([
   "DIV", "P", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "TABLE", "OBJECT",
   "BLOCKQUOTE", "PRE", "HR",
 ]);
 
+/** Converts one note's body. With `keepImages`, images with data become placeholder links. */
+function convertBody(body, keepImages) {
+  const stats = { keepImages, images: [], imagesDropped: 0, attachments: 0, tables: 0 };
+  const out = new Lines();
+  blocks(body, out, stats);
+  return { markdown: out.finish(), stats };
+}
+
 /** Converts one note. */
 function convert(html) {
   const doc = new DOMParser().parseFromString(html, "text/html");
-  const stats = { images: 0, attachments: 0, tables: 0 };
-  const out = new Lines();
-  blocks(doc.body, out, stats);
-  return { markdown: out.finish(), ...stats };
+  const { markdown, stats } = convertBody(doc.body, true);
+  const withoutImages = stats.images.length > 0 ? convertBody(doc.body, false).markdown : markdown;
+  return {
+    markdown,
+    markdownWithoutImages: withoutImages,
+    images: stats.images,
+    imagesDropped: stats.imagesDropped,
+    attachments: stats.attachments,
+    tables: stats.tables,
+  };
+}
+
+/** A placeholder link for an image with its data in the HTML, or "" (and counted) if it has none. */
+function image(node, stats) {
+  const match = (node.getAttribute("src") || "").match(/^data:(image\/[\w.+-]+);base64,(.*)$/s);
+  if (!stats.keepImages || !match) {
+    stats.imagesDropped += 1;
+    return "";
+  }
+  const index = stats.images.length;
+  stats.images.push({ type: match[1], data: match[2].replace(/\s+/g, "") });
+  return `![Image ${index + 1}](breve-import-image://${index})`;
 }
 
 // MARK: - Output
@@ -220,7 +253,7 @@ function inline(node, stats) {
     case "STRIKE": case "S": case "DEL": return wrap(inner(), "~~");
     case "CODE": case "TT": return code(node.textContent);
     case "A": return link(node, inner());
-    case "IMG": stats.images += 1; return "";
+    case "IMG": return image(node, stats);
     case "OBJECT": stats.attachments += 1; return "";
     case "SCRIPT": case "STYLE": return "";
     default: return inner(); // U, SPAN, FONT, SUB, SUP… keep the text

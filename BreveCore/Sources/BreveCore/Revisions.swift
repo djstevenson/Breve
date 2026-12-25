@@ -65,7 +65,8 @@ extension Note {
   }
 
   /// Creates a note from a revision's text, in the same folder as the revision's note, with
-  /// an initial revision. Returns `nil` if the revision (or its note) doesn't exist.
+  /// an initial revision. Attachments the text links to are copied to the new note, so it
+  /// doesn't depend on the old one. Returns `nil` if the revision (or its note) doesn't exist.
   public static func createFromRevision(
     _ revisionID: NoteRevision.ID,
     deviceName: String,
@@ -77,7 +78,12 @@ extension Note {
       let revision = try NoteRevision.find(revisionID).fetchOne(db),
       let folderID = try Note.find(revision.noteID).select(\.folderID).fetchOne(db)
     else { return nil }
-    let note = try Note.create(in: folderID, body: revision.body, id: id, now: now, db: db)
+    var note = try Note.create(in: folderID, body: revision.body, id: id, now: now, db: db)
+    let body = try Attachment.copyLinked(in: revision.body, to: note.id, now: now, db: db)
+    if body != note.body {
+      try Note.updateBody(note.id, to: body, now: now, db: db)
+      note.body = body
+    }
     try NoteRevision.recordIfChanged(noteID: note.id, deviceName: deviceName, now: now, db: db)
     return note
   }

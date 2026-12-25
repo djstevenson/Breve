@@ -2,18 +2,33 @@ import AppKit
 import BreveCore
 import SwiftUI
 
-/// The Import from Apple Notes sheet.
+/// The Import from Apple Notes sheet, also used for Restore Images from Apple Notes.
 struct AppleNotesImportView: View {
     /// Called after a successful import, with the new top-level folder.
     var onImported: (Folder.ID, StoreKind) -> Void
 
-    @State private var model = AppleNotesImportModel()
+    @State private var model: AppleNotesImportModel
     @Environment(\.dismiss) private var dismiss
+
+    init(
+        purpose: AppleNotesImportModel.Purpose = .importNotes,
+        onImported: @escaping (Folder.ID, StoreKind) -> Void = { _, _ in }
+    ) {
+        self.onImported = onImported
+        _model = State(initialValue: AppleNotesImportModel(purpose: purpose))
+    }
+
+    private var isRestoring: Bool { model.purpose == .restoreImages }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Import from Apple Notes", systemImage: "square.and.arrow.down")
-                .font(.title2.bold())
+            if isRestoring {
+                Label("Restore Images and Files from Apple Notes", systemImage: "photo.on.rectangle")
+                    .font(.title2.bold())
+            } else {
+                Label("Import from Apple Notes", systemImage: "square.and.arrow.down")
+                    .font(.title2.bold())
+            }
             content
         }
         .padding(20)
@@ -35,6 +50,8 @@ struct AppleNotesImportView: View {
             importing
         case .finished(let summary):
             finished(summary)
+        case .restored(let summary):
+            restored(summary)
         case .failed(let message, let canRetry):
             failed(message, canRetry: canRetry)
         }
@@ -62,13 +79,20 @@ struct AppleNotesImportView: View {
 
     private var chooseFolders: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Import into:", selection: $model.destination) {
-                ForEach(StoreKind.allCases, id: \.self) { store in
-                    Label(store.title, systemImage: store.systemImage).tag(store)
+            if isRestoring {
+                Text(
+                    "Breve reads the chosen folders again and puts their images and files back into the notes imported from them, in iCloud and On This Mac. A note you haven't edited gets its images where they were; in an edited note, each image goes after the line it followed, or at the end. Files (PDFs…) go at the end of the note. Nothing else changes, and History keeps the text from before."
+                )
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Picker("Import into:", selection: $model.destination) {
+                    ForEach(StoreKind.allCases, id: \.self) { store in
+                        Label(store.title, systemImage: store.systemImage).tag(store)
+                    }
                 }
+                .pickerStyle(.radioGroup)
+                .horizontalRadioGroupLayout()
             }
-            .pickerStyle(.radioGroup)
-            .horizontalRadioGroupLayout()
 
             HStack {
                 Text("Folders")
@@ -93,16 +117,22 @@ struct AppleNotesImportView: View {
             }
             .listStyle(.bordered)
 
-            Text(
-                "^[\(model.selectedNoteCount) note](inflect: true) will be imported into a new folder, “\(AppleNotesImportModel.folderName)”. Locked notes are skipped, and images are removed."
-            )
+            Group {
+                if isRestoring {
+                    Text("^[\(model.selectedNoteCount) note](inflect: true) will be read. Both databases are backed up first.")
+                } else {
+                    Text(
+                        "^[\(model.selectedNoteCount) note](inflect: true) will be imported into a new folder, “\(AppleNotesImportModel.folderName)”. Locked notes are skipped."
+                    )
+                }
+            }
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
             buttons {
                 cancelButton
-                Button("Import") { model.startImport() }
+                Button(isRestoring ? "Restore" : "Import") { model.startImport() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.selectedNoteCount == 0)
             }
@@ -136,12 +166,15 @@ struct AppleNotesImportView: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                 summaryRow("Tables converted", summary.tables)
                 summaryRow("Locked notes skipped", summary.locked)
-                summaryRow("Images removed", summary.imagesRemoved)
+                summaryRow("Images imported", summary.imagesImported)
+                summaryRow("Images that couldn't be imported", summary.imagesRemoved)
+                summaryRow("Files imported", summary.filesImported)
+                summaryRow("Files that couldn't be imported", summary.filesFailed)
                 summaryRow("Other attachments not imported", summary.attachmentsOmitted)
                 summaryRow("Notes that couldn't be read", summary.unreadable + summary.unconvertible)
             }
             if !summary.notesWithImagesRemoved.isEmpty {
-                Text("Notes that had images removed:")
+                Text("Notes missing images:")
                     .font(.callout.bold())
                 List(summary.notesWithImagesRemoved.indices, id: \.self) { index in
                     Text(summary.notesWithImagesRemoved[index])
@@ -161,12 +194,50 @@ struct AppleNotesImportView: View {
         }
     }
 
+    private func restored(_ summary: AppleNotesImportModel.RestoreSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("^[\(summary.notesWithImages) Apple note](inflect: true) with images or files found.")
+                .font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                summaryRow("Unedited notes given their images", summary.notesReplaced)
+                summaryRow("Edited notes given images", summary.notesPlaced)
+                summaryRow("Images placed after their line", summary.imagesInContext)
+                summaryRow("Images added at the end", summary.imagesAppended)
+                summaryRow("Files added at the end", summary.filesAdded)
+                summaryRow("Notes that already had them", summary.notesAlreadyRestored)
+                summaryRow("Images that couldn't be read", summary.imagesFailed)
+                summaryRow("Files that couldn't be read", summary.filesFailed)
+            }
+            if let backupFolder = summary.backupFolder {
+                Button("Show Backups in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([backupFolder])
+                }
+                .controlSize(.small)
+            }
+            if !summary.unmatched.isEmpty {
+                Text("No Breve note found for:")
+                    .font(.callout.bold())
+                List(summary.unmatched.indices, id: \.self) { index in
+                    Text(summary.unmatched[index])
+                        .lineLimit(1)
+                }
+                .listStyle(.bordered)
+            } else {
+                Spacer()
+            }
+            buttons {
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
     private func failed(_ message: String, canRetry: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(message, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Nothing was imported.")
+            Text(isRestoring ? "Nothing was changed." : "Nothing was imported.")
                 .foregroundStyle(.secondary)
             Spacer()
             buttons {

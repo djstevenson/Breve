@@ -54,6 +54,8 @@ final class WindowModel {
     var isShowingQuickOpen = false
     /// Shows the Import from Apple Notes sheet.
     var isImportingFromNotes = false
+    /// Shows the Restore Images from Apple Notes sheet.
+    var isRestoringImagesFromNotes = false
     /// Incremented to ask the inspector's tag field to take focus (Note › Add Tag…).
     private(set) var tagFocusRequest = 0
     /// Tags expanded in the Tags sidebar (by `MergedTag.id`), kept while switching modes.
@@ -205,6 +207,10 @@ final class WindowModel {
 
     func showImportFromNotes() {
         isImportingFromNotes = true
+    }
+
+    func showRestoreImagesFromNotes() {
+        isRestoringImagesFromNotes = true
     }
 
     /// Shows a newly imported folder in the Files tree.

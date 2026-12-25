@@ -67,7 +67,7 @@ struct NotePane: View {
                     }
                     MarkdownEditorView(model: editor, mode: mode)
                     Divider()
-                    EditorStatusBar(stats: editor.stats)
+                    EditorStatusBar(stats: editor.stats, attachmentStatus: editor.attachmentStatus)
                 }
             } else if selectedCount > 1 {
                 ContentUnavailableView {
@@ -161,9 +161,23 @@ private struct RevisionBanner: View {
 /// Word count and cursor position under the editor.
 private struct EditorStatusBar: View {
     let stats: NoteEditorModel.Stats
+    var attachmentStatus: NoteEditorModel.AttachmentStatus?
 
     var body: some View {
         HStack(spacing: 16) {
+            if let attachmentStatus {
+                HStack(spacing: 6) {
+                    if attachmentStatus.inProgress {
+                        ProgressView().controlSize(.mini)
+                    } else if attachmentStatus.isProblem {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    Text(attachmentStatus.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .foregroundStyle(attachmentStatus.isProblem ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            }
             Spacer()
             Text("^[\(stats.words) word](inflect: true)")
             Text("Ln \(stats.line), Col \(stats.column)")

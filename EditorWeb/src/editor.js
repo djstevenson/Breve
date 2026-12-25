@@ -3,18 +3,22 @@
 // Swift → JS: window.breve.load(noteID, text), .focus(), .setMode("edit" | "split" | "preview"),
 //   .reveal(noteID, line, from, to), .showRevision(noteID, text, currentText, showChanges),
 //   .replace(noteID, expected, text) → Bool   (a change made elsewhere, e.g. synced)
+//   .insertLinks(noteID, links)                (attachments chosen with Note › Attach File…)
+// JS → Swift with a reply (window.webkit.messageHandlers.attach.postMessage):
+//   { noteID, files: [{ name, type, data }] } → [Markdown link]   pasted or dropped files
 // JS → Swift (window.webkit.messageHandlers.breve.postMessage):
 //   { type: "ready" }
 //   { type: "changed", noteID, text }          at most once per animation frame; Swift
 //                                              keeps the latest text and debounces saving
 //   { type: "selection", line, column, words }
 //   { type: "log", level, message }            console errors, for debugging in Xcode
+//   { type: "openAttachment", id }             open a file attachment in Quick Look
 //
 // Build with `npm run build`, which writes ../Breve/Editor/editor.js.
 
-import { EditorView, keymap, drawSelection, highlightActiveLine, rectangularSelection,
+import { EditorView, Decoration, WidgetType, keymap, drawSelection, highlightActiveLine, rectangularSelection,
   crosshairCursor, dropCursor, highlightSpecialChars } from "@codemirror/view";
-import { EditorState, Transaction, Annotation } from "@codemirror/state";
+import { EditorState, StateField, Transaction, Annotation } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
@@ -132,6 +136,8 @@ function extensions() {
     ]),
     theme,
     notifySwift,
+    attachmentPreviews,
+    attachFiles,
   ];
 }
 
@@ -142,6 +148,7 @@ function extensions() {
  */
 function revisionExtensions(originalText) {
   return [
+    attachmentPreviews,
     highlightSpecialChars(),
     drawSelection(),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
@@ -164,6 +171,189 @@ function revisionExtensions(originalText) {
         })]),
   ];
 }
+
+// MARK: Attachments
+
+// Links to attachments: ![name](breve-attachment://<id>) for images, [name](…) for files.
+const ATTACHMENT_LINK = /(!?)\[((?:\\.|[^\]\\])*)\]\(breve-attachment:\/\/([0-9A-Fa-f-]{36})\)/g;
+
+function attachmentURL(id) {
+  return `breve-attachment://${id}`;
+}
+
+/** A thumbnail (images) or a file chip, shown under a line that links to an attachment. */
+class AttachmentWidget extends WidgetType {
+  constructor(id, name, isImage, from, to) {
+    super();
+    this.id = id;
+    this.name = name;
+    this.isImage = isImage;
+    // Where the link is, so clicking the widget can select it.
+    this.from = from;
+    this.to = to;
+  }
+  eq(other) {
+    return other.id === this.id && other.isImage === this.isImage && other.name === this.name
+      && other.from === this.from && other.to === this.to;
+  }
+  toDOM(view) {
+    const box = document.createElement("div");
+    box.className = this.isImage ? "cm-attachment cm-attachment-image" : "cm-attachment cm-attachment-file";
+    box.title = this.isImage
+      ? `${this.name} — click to select the link, double-click to open`
+      : `${this.name} — double-click to open`;
+    if (this.isImage) {
+      const img = document.createElement("img");
+      img.src = attachmentURL(this.id);
+      img.alt = this.name;
+      // A missing attachment (e.g. not synced yet) shows its name instead of a broken image.
+      img.onerror = () => { box.textContent = `⚠︎ ${this.name}`; box.classList.add("cm-attachment-missing"); };
+      box.appendChild(img);
+    } else {
+      box.textContent = `📎 ${this.name}`;
+    }
+    box.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      view.dispatch({ selection: { anchor: this.from, head: this.to } });
+      view.focus();
+    });
+    box.addEventListener("dblclick", (event) => {
+      event.preventDefault();
+      post({ type: "openAttachment", id: this.id });
+    });
+    return box;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+function attachmentDecorations(doc) {
+  const widgets = [];
+  for (let n = 1; n <= doc.lines; n++) {
+    const line = doc.line(n);
+    if (!line.text.includes("breve-attachment://")) continue;
+    for (const match of line.text.matchAll(ATTACHMENT_LINK)) {
+      const from = line.from + match.index;
+      const name = match[2].replace(/\\(.)/g, "$1");
+      widgets.push(Decoration.widget({
+        widget: new AttachmentWidget(match[3], name, match[1] === "!", from, from + match[0].length),
+        block: true,
+        side: 1,
+      }).range(line.to));
+    }
+  }
+  return Decoration.set(widgets);
+}
+
+/** Shows attachments under the lines that link to them. Block widgets must come from a field. */
+const attachmentPreviews = StateField.define({
+  create: (state) => attachmentDecorations(state.doc),
+  update: (decorations, tr) => (tr.docChanged ? attachmentDecorations(tr.state.doc) : decorations),
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+/** Base64 of a file's bytes, in chunks (String.fromCharCode can't take millions of args). */
+function base64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/** Inserts links at `pos`, each on its own line, and puts the caret after them. */
+function insertLinksAt(links, pos) {
+  if (links.length === 0) return;
+  const doc = view.state.doc;
+  pos = Math.min(Math.max(pos, 0), doc.length);
+  const line = doc.lineAt(pos);
+  let text = links.join("\n");
+  if (pos > line.from) text = "\n" + text;
+  if (pos < line.to) text += "\n";
+  view.dispatch({
+    changes: { from: pos, insert: text },
+    selection: { anchor: pos + text.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+}
+
+/** Sends files to Swift to store as attachments of the current note, then links them at `pos`. */
+async function attach(fileList, pos) {
+  const noteID = currentNoteID;
+  if (previewOverride !== null || !noteID) return;
+  const files = await Promise.all([...fileList].map(async (file) => ({
+    // A pasted screenshot is just "image.png".
+    name: file.name && file.name !== "image.png" ? file.name : "Pasted image.png",
+    type: file.type,
+    data: base64(await file.arrayBuffer()),
+  })));
+  const links = await window.webkit?.messageHandlers?.attach?.postMessage({ noteID, files });
+  // Only if the same note is still showing.
+  if (noteID === currentNoteID && previewOverride === null && Array.isArray(links)) {
+    insertLinksAt(links, pos);
+  }
+}
+
+/** Whether pasted content is files to attach rather than text. Copying from Numbers, Word or a
+ *  web page often adds a picture of the copied text, which should paste as text; a screenshot
+ *  has no text, and files copied in Finder include non-image files. */
+function shouldAttach(data) {
+  const files = [...(data?.files ?? [])];
+  if (files.length === 0) return false;
+  const hasText = [...data.types].includes("text/plain");
+  return !hasText || files.some((file) => !file.type.startsWith("image/"));
+}
+
+let dropTargetTimer = null;
+
+/** Outlines the editor as a drop target. dragover repeats while hovering, so the outline also
+ *  goes if it stops (e.g. the drag is cancelled with Escape, which doesn't always send dragleave). */
+function showDropTarget(view) {
+  view.dom.classList.add("cm-drop-target");
+  clearTimeout(dropTargetTimer);
+  dropTargetTimer = setTimeout(() => hideDropTarget(view), 300);
+}
+
+function hideDropTarget(view) {
+  clearTimeout(dropTargetTimer);
+  view.dom.classList.remove("cm-drop-target");
+}
+
+/** Paste or drop files (screenshots, photos, PDFs…) into the editor to attach them. */
+const attachFiles = EditorView.domEventHandlers({
+  paste(event, view) {
+    if (!shouldAttach(event.clipboardData)) return false;
+    event.preventDefault();
+    attach(event.clipboardData.files, view.state.selection.main.head).catch((error) => console.error(error));
+    return true;
+  },
+  dragover(event, view) {
+    if (![...(event.dataTransfer?.types ?? [])].includes("Files")) return false;
+    // Accept file drops (otherwise WebKit would open the file in place of the editor), show the
+    // "+" copy badge on the pointer, and outline the editor while files are over it.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = previewOverride === null && currentNoteID ? "copy" : "none";
+    if (event.dataTransfer.dropEffect === "copy") showDropTarget(view);
+    return false;
+  },
+  dragleave(event, view) {
+    // Leaving for a child element also fires dragleave; only clear when leaving the editor.
+    if (!view.dom.contains(event.relatedTarget)) hideDropTarget(view);
+    return false;
+  },
+  drop(event, view) {
+    hideDropTarget(view);
+    const files = event.dataTransfer?.files;
+    if (!files || files.length === 0) return false;
+    event.preventDefault();
+    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head;
+    attach(files, pos).catch((error) => console.error(error));
+    return true;
+  },
+});
 
 // MARK: Preview
 
@@ -209,6 +399,24 @@ const view = new EditorView({
 view.scrollDOM.addEventListener("scroll", () => syncScroll(view.scrollDOM, preview));
 preview.addEventListener("scroll", () => syncScroll(preview, view.scrollDOM));
 
+// In the preview, a link to an attachment (or a double-clicked attached image) opens it in
+// Quick Look, rather than navigating.
+function attachmentID(url) {
+  const match = /^breve-attachment:\/\/([0-9A-Fa-f-]{36})/.exec(url ?? "");
+  return match ? match[1] : null;
+}
+preview.addEventListener("click", (event) => {
+  const link = event.target.closest("a");
+  const id = attachmentID(link?.getAttribute("href"));
+  if (!id) return;
+  event.preventDefault();
+  post({ type: "openAttachment", id });
+});
+preview.addEventListener("dblclick", (event) => {
+  const id = event.target.tagName === "IMG" ? attachmentID(event.target.getAttribute("src")) : null;
+  if (id) post({ type: "openAttachment", id });
+});
+
 window.breve = {
   /** Shows a note. Resets undo history so undo can't cross into the previous note. */
   load(noteID, text) {
@@ -249,6 +457,11 @@ window.breve = {
       annotations: [fromElsewhere.of(true), Transaction.addToHistory.of(false)],
     });
     return true;
+  },
+  /** Inserts attachment links (Note › Attach File…) at the caret, if `noteID` is showing. */
+  insertLinks(noteID, links) {
+    if (noteID !== currentNoteID || previewOverride !== null) return;
+    insertLinksAt(links, view.state.selection.main.head);
   },
   /**
    * Selects a search match: `line` is 1-based, `from`/`to` are UTF-16 offsets in the line.
