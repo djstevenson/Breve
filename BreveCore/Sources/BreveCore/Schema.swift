@@ -6,16 +6,24 @@ import SQLiteData
 // reserved CloudKit column names (e.g. `creationDate`, `modificationDate`).
 
 /// A folder in one store's hierarchy. `parentID == nil` means top level of the store.
+///
+/// Deleting a folder first marks it `isPendingDeletion` (see `Folder.trash`); such folders are
+/// left out of every query unless it starts from `Folder.unscoped`.
 @Table
 public nonisolated struct Folder: Hashable, Identifiable, Sendable {
+  /// Folders that aren't waiting to be deleted.
+  public static let all = Self.where { !$0.isPendingDeletion }
+
   public let id: UUID
   public var parentID: Folder.ID?
   public var name = ""
+  public var isPendingDeletion = false
 
-  public init(id: UUID, parentID: Folder.ID? = nil, name: String = "") {
+  public init(id: UUID, parentID: Folder.ID? = nil, name: String = "", isPendingDeletion: Bool = false) {
     self.id = id
     self.parentID = parentID
     self.name = name
+    self.isPendingDeletion = isPendingDeletion
   }
 }
 

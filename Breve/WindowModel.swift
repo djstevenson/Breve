@@ -289,6 +289,10 @@ final class WindowModel {
                 }
             }
         }
+        // Trashed folders are only hidden until their notes' changes are safely sent.
+        for store in Set(items.filter { $0.folderID != nil }.map(\.store)) {
+            FolderPurge.afterDeleting(in: store)
+        }
         selectedItems.subtract(items)
     }
 
@@ -351,6 +355,7 @@ final class WindowModel {
             )
         }
         guard let moved, !moved.notes.isEmpty || !moved.folders.isEmpty else { return false }
+        if !moved.folders.isEmpty { FolderPurge.afterDeleting(in: source) }
         selectedItems = Set(selectedItems.map { item in
             guard item.store == source else { return item }
             switch item.node {

@@ -18,7 +18,9 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Conflicts: newest wins; revisions make the loser recoverable
 - Sync: SQLiteData SyncEngine, synced.sqlite only (live app only).
   SyncEngine rejects self-referencing tables, so folders.parentID isn't a
-  foreign key. Back up before migrations and before the first sync.
+  foreign key. Deleting a folder marks it isPendingDeletion (hidden by
+  Folder's default scope) and a later purge deletes it, so iCloud can't
+  refuse the delete and resurrect it. Back up before migrations and before the first sync.
 - Editor: CodeMirror 6 in a WKWebView
 - Search: FTS5 (unicode61 for words, trigram for exact substrings),
   plus a full scan for regexes. FTS tables are never synced.
@@ -40,8 +42,9 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   local package tests)
 - Done: core, Mac UI, exact/regex search, Apple Notes import, tags
   (inspector + Tags sidebar), multi-select, revision history, Quick Open,
-  iCloud sync (milestone 4, tested on two Macs). Next: not yet chosen
-  (milestone 5 rich content, or the deferred command palette).
+  iCloud sync (milestone 4, tested on two Macs), attachments (milestone 5a,
+  including Apple Notes images and files). Next: two-step folder delete
+  (sync fix), then the rest of milestone 5 or the command palette.
 - Sync can only be tested by hand on two Macs; the second Mac builds from
   a clone of this repo.
 - Each feature goes on its own branch (feature/…); the user merges to main

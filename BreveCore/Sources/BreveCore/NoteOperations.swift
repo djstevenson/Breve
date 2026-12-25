@@ -124,10 +124,9 @@ extension Folder {
     try Folder.find(id).update { $0.parentID = parentID }.execute(db)
   }
 
-  /// Trashes every note in the folder and its subfolders, then deletes the folders.
-  ///
-  /// Trashed notes are moved to the top level first. `parentID` isn't a foreign key (sync
-  /// doesn't allow a table to reference itself), so the subfolders are deleted explicitly.
+  /// Trashes every note in the folder and its subfolders (moving them to the top level), and
+  /// marks the folders for deletion, which hides them. `purgePendingDeletions` deletes them
+  /// later: in iCloud, only once the notes' changes have been sent, or iCloud refuses.
   public static func trash(_ id: Folder.ID, now: Date = Date(), db: Database) throws {
     let folders = try Folder.all.fetchAll(db)
     let folderIDs = descendantIDs(of: id, in: folders).union([id])
@@ -140,7 +139,57 @@ extension Folder {
         $0.modifiedAt = now
       }
       .execute(db)
-    try Folder.where { $0.id.in(folderIDs) }.delete().execute(db)
+    try markForDeletion(folderIDs, db: db)
+  }
+
+  /// Hides folders until `purgePendingDeletions` deletes them.
+  static func markForDeletion(_ ids: some Collection<Folder.ID>, db: Database) throws {
+    guard !ids.isEmpty else { return }
+    try Folder.unscoped
+      .where { $0.id.in(ids) }
+      .update { $0.isPendingDeletion = true }
+      .execute(db)
+  }
+
+  /// What `purgePendingDeletions` did.
+  public struct PurgeResult: Equatable, Sendable {
+    /// Folders deleted.
+    public var deleted = 0
+    /// Folders kept for now because notes still referred to them; those notes were moved to
+    /// the top level, and the folders go on a later pass.
+    public var waiting = 0
+  }
+
+  /// Deletes folders marked for deletion that nothing refers to.
+  ///
+  /// Anything still in such a folder arrived after it was deleted (from another Mac), so it's
+  /// kept: notes and visible subfolders move to the top level, and the folder is deleted on a
+  /// later pass, after those changes have been sent. Safe to call at any time.
+  @discardableResult
+  public static func purgePendingDeletions(now: Date = Date(), db: Database) throws -> PurgeResult {
+    let pending = try Folder.unscoped.where(\.isPendingDeletion).select(\.id).fetchAll(db)
+    guard !pending.isEmpty else { return PurgeResult() }
+    let pendingIDs = pending.map(Optional.some)
+
+    try Folder
+      .where { $0.parentID.in(pendingIDs) }
+      .update { $0.parentID = #bind(nil) }
+      .execute(db)
+    let referenced = Set(
+      try Note.where { $0.folderID.in(pendingIDs) }.select(\.folderID).fetchAll(db).compactMap { $0 }
+    )
+    if !referenced.isEmpty {
+      try Note
+        .where { $0.folderID.in(pendingIDs) }
+        .update {
+          $0.folderID = #bind(nil)
+          $0.modifiedAt = now
+        }
+        .execute(db)
+    }
+    let deletable = pending.filter { !referenced.contains($0) }
+    try Folder.unscoped.where { $0.id.in(deletable) }.delete().execute(db)
+    return PurgeResult(deleted: deletable.count, waiting: referenced.count)
   }
 
   /// IDs of every folder below `id` (not including `id` itself).

@@ -218,6 +218,16 @@ extension DatabaseMigrator {
       try #sql(#"CREATE INDEX IF NOT EXISTS "idx_folders_parentID" ON "folders"("parentID")"#).execute(db)
     }
 
+    // Deleting a folder is two steps (`Folder.trash`, then `Folder.purgePendingDeletions`):
+    // iCloud refuses to delete a folder while a note there still refers to it, and SQLiteData
+    // then restores the folder. Marking it first keeps it hidden, on every Mac, until it can go.
+    migrator.registerMigration("Folders pending deletion") { db in
+      try #sql(
+        #"ALTER TABLE "folders" ADD COLUMN "isPendingDeletion" INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT 0"#
+      )
+      .execute(db)
+    }
+
     return migrator
   }
 }
