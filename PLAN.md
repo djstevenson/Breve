@@ -63,7 +63,17 @@
 - **Backups:** before a migration runs on a database that has data, and
   before the first sync, a copy goes to `Breve/Backups/`, as does
   `synced.sqlite` before the sync engine deletes local data on an iCloud
-  sign-out or account change.
+  sign-out or account change. Only the newest 10 copies of each kind are
+  kept (pruned at launch and after each copy). File › Back Up Now… copies
+  both databases into a dated folder wherever you choose (the last folder
+  is remembered); restoring is copying them back while Breve isn't running.
+- **Export:** File › Export All Notes… writes a dated folder with `iCloud/`
+  and `On This Mac/`, mirroring the folder tree; Export Selection… (and the
+  sidebar's Export…) writes the selected notes and folders. One `.md` file
+  per note, named from the title (numbered on clashes, ignoring case), file
+  dates from created/modified, tags as YAML front matter. Attachments go in
+  an `attachments/` folder beside the notes, with links rewritten to
+  relative paths. Trashed notes aren't exported.
 - **FTS rows** refer to notes by `noteID`, not rowid, because `VACUUM` can
   renumber rowids.
 - **Tags** are metadata only. Text like `#word` in the body isn't parsed as a tag.
@@ -269,9 +279,9 @@ sidebar and the note pane.
    after sync.
 4. **Sync** (done): iCloud through SyncEngine, the editor following changes
    made elsewhere, moving between roots. Tested on two Macs.
-5. **Rich content:** attachments and images (done: paste, drop, Attach
+5. **Rich content** (done): attachments and images (paste, drop, Attach
    File, thumbnails, Quick Look, Apple Notes images and files), tables
-   (done: editing, copy/paste, CSV, Preview), export to a folder of `.md` files, "back up now".
+   (editing, copy/paste, CSV, Preview), export to a folder of `.md` files, Back Up Now.
 6. **iOS/iPadOS**
 
 ## Prerequisites

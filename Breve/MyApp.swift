@@ -189,6 +189,13 @@ struct BreveCommands: Commands {
             Button("Restore Images and Files from Apple Notes…") { model?.showRestoreImagesFromNotes() }
                 .disabled(model == nil)
             Divider()
+            Button("Export All Notes…") { model?.exportAllNotes() }
+                .disabled(model == nil || model?.exportProgress != nil)
+            Button("Export Selection…") { model?.exportSelection() }
+                .disabled(model?.canExportSelection != true || model?.exportProgress != nil)
+            Button("Back Up Now…") { model?.backUpNow() }
+                .disabled(model == nil || model?.exportProgress != nil)
+            Divider()
             Button("Sync Now") {
                 Task {
                     @Dependency(\.breveSyncEngine) var syncEngine

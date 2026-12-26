@@ -62,8 +62,10 @@ final class WindowModel {
     var expandedTags: Set<String> = []
     /// Incremented to ask the search field to take keyboard focus (Find in Notes, ⇧⌘F).
     private(set) var searchFocusRequest = 0
+    /// An export or backup in progress (File › Export…, Back Up Now…).
+    var exportProgress: ExportProgress?
 
-    @ObservationIgnored @Dependency(\.breveDatabases) private var databases
+    @ObservationIgnored @Dependency(\.breveDatabases) var databases
 
     struct RenameRequest: Identifiable {
         let store: StoreKind

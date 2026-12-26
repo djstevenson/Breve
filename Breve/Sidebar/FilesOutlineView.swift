@@ -29,6 +29,8 @@ struct FilesOutlineActions {
     var deleteImmediately: (Set<NoteRef>) -> Void
     /// Deletes everything in a store's trash (the outline has already asked).
     var emptyTrash: (StoreKind) -> Void
+    /// Exports the selected notes and folders as Markdown files.
+    var export: () -> Void
 }
 
 /// The Files tree, built on `NSOutlineView` for native drag and drop (one drop system with the
@@ -649,6 +651,10 @@ struct FilesOutlineView: NSViewRepresentable {
                 menu.addItem(withTitle: String(localized: "Move to This Mac"), action: #selector(moveToThisMac), keyEquivalent: "")
                     .target = self
             }
+            menu.addItem(.separator())
+            menu.addItem(withTitle: String(localized: "Export…"), action: #selector(export), keyEquivalent: "")
+                .target = self
+            menu.addItem(.separator())
             menu.addItem(withTitle: String(localized: "Move to Trash"), action: #selector(trash), keyEquivalent: "")
                 .target = self
         }
@@ -670,6 +676,7 @@ struct FilesOutlineView: NSViewRepresentable {
         @objc private func rename() { renameSelectedFolder() }
         @objc private func trash() { trashSelection() }
         @objc private func addTag() { parent?.actions.addTag() }
+        @objc private func export() { parent?.actions.export() }
         @objc private func putBack() { parent?.actions.putBack(trashedSelection) }
         @objc private func deleteImmediately() { confirmDeleteImmediately() }
         @objc private func emptyTrash(_ sender: NSMenuItem) {
