@@ -34,12 +34,22 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Full plan: PLAN.md
 - Models, storage and search go in a local package, BreveCore,
   with no UI code
+- Own sync server (in progress, branch feature/sync-server): design in
+  SYNC-API.md. Shared wire types in BreveSyncAPI (Foundation only, must
+  build on Linux; never imports BreveCore/SQLiteData/GRDB/CloudKit/Vapor);
+  the Vapor + Postgres server will be BreveServer. Both use local path
+  dependencies.
 
 ## Working rules
 - Build and run tests after each change
 - Ask before adding dependencies
 - Tests: `swift test --package-path BreveCore` (Xcode's ⌘U doesn't run
   local package tests)
+- BreveSyncAPI tests: `swift test --package-path BreveSyncAPI`, and on
+  Linux (target: Ubuntu 26.04 "resolute", same Swift as the Mac):
+  `docker run --rm -v "$PWD/BreveSyncAPI":/pkg -w /pkg swift:6.4.4-resolute
+  swift test --scratch-path /tmp/build` (Docker runs through Colima:
+  `colima start` first)
 - Done: core, Mac UI, exact/regex search, Apple Notes import, tags
   (inspector + Tags sidebar), multi-select, revision history, Quick Open,
   iCloud sync (milestone 4, tested on two Macs), attachments (milestone 5a,
