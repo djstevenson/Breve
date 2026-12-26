@@ -94,11 +94,23 @@ enum FolderPurge {
         }
     }
 
-    /// Both stores: at launch and whenever Breve comes to the front.
+    /// Both stores: at launch and whenever Breve comes to the front. Also deletes notes that
+    /// have been in the trash for 30 days.
     static func purgeAll() {
-        let changedICloud = purge(.iCloud)
+        let changedICloud = [purge(.iCloud), purgeExpiredTrash(.iCloud)].contains(true)
         purge(.local)
+        purgeExpiredTrash(.local)
         if changedICloud { SyncSoon.send() }
+    }
+
+    /// Returns whether anything was deleted.
+    @discardableResult
+    private static func purgeExpiredTrash(_ store: StoreKind) -> Bool {
+        @Dependency(\.breveDatabases) var databases
+        let deleted = withErrorReporting {
+            try databases[store].write { db in try Note.purgeExpiredTrash(db: db) }
+        }
+        return (deleted ?? 0) > 0
     }
 
     /// Returns whether anything changed.
@@ -197,11 +209,11 @@ struct InspectorCommands: Commands {
                 .disabled(model?.selectedNotes.isEmpty ?? true)
             Button("Attach File…") { editor?.chooseFilesToAttach() }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(editor?.note == nil || editor?.shownRevision != nil)
+                .disabled(editor?.note == nil || editor?.isReadOnly != false)
             Divider()
             Button("Save Version") { editor?.saveVersion() }
                 .keyboardShortcut("s")
-                .disabled(editor?.note == nil || editor?.shownRevision != nil)
+                .disabled(editor?.note == nil || editor?.isReadOnly != false)
         }
     }
 }

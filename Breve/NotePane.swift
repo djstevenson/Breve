@@ -15,7 +15,12 @@ struct NotePane: View {
     @Binding var showRevisionChanges: Bool
     /// Selects a note (one made by Restore as New Note).
     var openNote: (NoteRef) -> Void = { _ in }
+    /// Takes a trashed note out of the trash.
+    var putBack: (NoteRef) -> Void = { _ in }
+    /// Deletes a trashed note for good (after the pane has asked).
+    var deleteImmediately: (NoteRef) -> Void = { _ in }
     @State private var editor = NoteEditorModel()
+    @State private var isConfirmingDelete = false
 
     init(
         selection: SidebarItem?,
@@ -24,7 +29,9 @@ struct NotePane: View {
         reveal: EditorReveal? = nil,
         viewedRevision: Binding<RevisionSummary?> = .constant(nil),
         showRevisionChanges: Binding<Bool> = .constant(true),
-        openNote: @escaping (NoteRef) -> Void = { _ in }
+        openNote: @escaping (NoteRef) -> Void = { _ in },
+        putBack: @escaping (NoteRef) -> Void = { _ in },
+        deleteImmediately: @escaping (NoteRef) -> Void = { _ in }
     ) {
         self.selection = selection
         self.selectedCount = selectedCount
@@ -33,6 +40,8 @@ struct NotePane: View {
         _viewedRevision = viewedRevision
         _showRevisionChanges = showRevisionChanges
         self.openNote = openNote
+        self.putBack = putBack
+        self.deleteImmediately = deleteImmediately
     }
 
     /// The viewed revision, if it belongs to the note being shown.
@@ -63,6 +72,21 @@ struct NotePane: View {
                             },
                             done: { viewedRevision = nil }
                         )
+                        Divider()
+                    } else if let trashedSince = editor.trashedSince, let note = editor.note {
+                        TrashBanner(
+                            trashedSince: trashedSince,
+                            putBack: { putBack(note) },
+                            delete: { isConfirmingDelete = true }
+                        )
+                        .confirmationDialog(
+                            "Delete this note immediately?",
+                            isPresented: $isConfirmingDelete
+                        ) {
+                            Button("Delete", role: .destructive) { deleteImmediately(note) }
+                        } message: {
+                            Text("You can't undo this.")
+                        }
                         Divider()
                     }
                     MarkdownEditorView(model: editor, mode: mode)
@@ -155,6 +179,45 @@ private struct RevisionBanner: View {
         parts.append(String(localized: "Read-only"))
         if showChanges { parts.append(String(localized: "Red: removed since this version · Green: added since")) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Above a note in the trash: when it will be deleted, and what to do with it.
+private struct TrashBanner: View {
+    let trashedSince: Date
+    var putBack: () -> Void
+    var delete: () -> Void
+
+    var body: some View {
+        // Redrawn every hour, so the count goes down while the note is showing.
+        TimelineView(.periodic(from: .now, by: 3600)) { context in
+            HStack(spacing: 12) {
+                Image(systemName: "trash")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("In the Trash")
+                        .fontWeight(.medium)
+                    caption(days: Note.daysLeftInTrash(trashedAt: trashedSince, now: context.date))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 8)
+                Button("Delete Immediately…", action: delete)
+                Button("Put Back", action: putBack)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func caption(days: Int) -> Text {
+        days == 0
+            ? Text("Deleted for good soon · Read-only")
+            : Text("Deleted for good in ^[\(days) day](inflect: true) · Read-only")
     }
 }
 

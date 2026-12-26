@@ -20,7 +20,9 @@ struct ContentView: View {
                 reveal: model.revealRequest,
                 viewedRevision: $model.viewedRevision,
                 showRevisionChanges: $model.showRevisionChanges,
-                openNote: { model.selection = SidebarItem(store: $0.store, node: .note($0.id)) }
+                openNote: { model.selection = SidebarItem(store: $0.store, node: .note($0.id)) },
+                putBack: { model.putBack([$0]) },
+                deleteImmediately: { model.deleteImmediately([$0]) }
             )
                 .inspector(isPresented: $showInspector) {
                     NoteInspector(

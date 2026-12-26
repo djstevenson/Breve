@@ -791,15 +791,16 @@ extension TreeNode {
     }())
     // A database as it was before the rebuild, with some data in it.
     try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
-    try database.write { db in try installTriggers(db) }
+    // No triggers: today's need later tables. The search indexes are rebuilt by a later
+    // migration ("Search index keys").
     let (folderID, noteID) = try database.write { db in
       // SQL rather than Folder.create: this schema predates later folder columns.
       let folder = (id: UUID(), name: "Recipes")
       try #sql("INSERT INTO \"folders\" (\"id\", \"name\") VALUES (\(bind: folder.id), \(bind: folder.name))").execute(db)
-      let note = try Note.create(in: folder.id, body: "# Pancakes\n\nflour and eggs", db: db)
-      try NoteRevision.recordIfChanged(noteID: note.id, deviceName: "A", db: db)
-      try Note.addTag(named: "breakfast", to: note.id, db: db)
-      return (folder.id, note.id)
+      let noteID = try insertOldNote(in: folder.id, body: "# Pancakes\n\nflour and eggs", db: db)
+      try NoteRevision.recordIfChanged(noteID: noteID, deviceName: "A", db: db)
+      try Note.addTag(named: "breakfast", to: noteID, db: db)
+      return (folder.id, noteID)
     }
 
     try DatabaseMigrator.breve.migrate(database)
@@ -820,6 +821,21 @@ extension TreeNode {
     let words = try database.read { db in try Search.plain("buttermilk", store: .iCloud, db: db) }
     #expect(words.map(\.noteID) == [noteID])
   }
+}
+
+/// Inserts a note with SQL, using only the columns the first schema had, for tests that start
+/// from an older database (`Note.create` writes every current column).
+func insertOldNote(in folderID: Folder.ID?, body: String, db: Database) throws -> Note.ID {
+  let id = UUID()
+  let now = Date()
+  try #sql(
+    """
+    INSERT INTO "notes" ("id", "folderID", "title", "body", "createdAt", "modifiedAt")
+    VALUES (\(bind: id), \(bind: folderID), \(bind: deriveTitle(from: body)), \(bind: body), \(bind: now), \(bind: now))
+    """
+  )
+  .execute(db)
+  return id
 }
 
 @Suite struct BackupTests {
@@ -849,7 +865,7 @@ extension TreeNode {
     let database = try DatabaseQueue(path: directory.appending(path: "synced.sqlite").path(percentEncoded: false))
     // An older database with a note in it.
     try DatabaseMigrator.breve.migrate(database, upTo: "Create trigram index")
-    try database.write { db in _ = try Note.create(in: nil, body: "# Old", db: db) }
+    try database.write { db in _ = try insertOldNote(in: nil, body: "# Old", db: db) }
 
     try migrateBreveDatabase(database, backupName: "synced", backupDirectory: backups)
     let copies = try FileManager.default.contentsOfDirectory(atPath: backups.path(percentEncoded: false))

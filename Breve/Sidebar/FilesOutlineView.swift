@@ -6,6 +6,8 @@ import SwiftUI
 struct OutlineSection: Equatable {
     var store: StoreKind
     var tree: [TreeNode]
+    /// The store's trashed notes, most recently trashed first.
+    var trash: [TrashedNote] = []
 }
 
 /// What the outline asks its owner to do. Implemented by `WindowModel`.
@@ -21,6 +23,12 @@ struct FilesOutlineActions {
     var move: (_ dragStrings: [String], _ folderID: Folder.ID?, _ store: StoreKind) -> Bool
     /// Moves items to the top level of the other store.
     var moveToOtherStore: (Set<SidebarItem>) -> Void
+    /// Takes trashed notes out of the trash.
+    var putBack: (Set<NoteRef>) -> Void
+    /// Deletes trashed notes for good (the outline has already asked).
+    var deleteImmediately: (Set<NoteRef>) -> Void
+    /// Deletes everything in a store's trash (the outline has already asked).
+    var emptyTrash: (StoreKind) -> Void
 }
 
 /// The Files tree, built on `NSOutlineView` for native drag and drop (one drop system with the
@@ -52,7 +60,7 @@ struct FilesOutlineView: NSViewRepresentable {
         outline.dataSource = coordinator
         outline.delegate = coordinator
         outline.menu = coordinator.makeMenu()
-        outline.onDelete = { [weak coordinator] in coordinator?.trashSelection() }
+        outline.onDelete = { [weak coordinator] in coordinator?.deleteSelection() }
         outline.onReturn = { [weak coordinator] in coordinator?.renameSelectedFolder() }
         coordinator.outline = outline
 
@@ -131,9 +139,27 @@ struct FilesOutlineView: NSViewRepresentable {
                 }
             }
 
+            func buildTrash(_ section: OutlineSection, parent: OutlineNode) -> OutlineNode {
+                let trashNode = node(
+                    for: .trash(section.store),
+                    kind: .trash(section.store, count: section.trash.count),
+                    parent: parent
+                )
+                trashNode.children = section.trash.compactMap { note in
+                    let key = OutlineNode.Key.item(SidebarItem(store: section.store, node: .note(note.id)))
+                    // Just put back or trashed: the two observations can briefly disagree.
+                    guard seen[key] == nil else { return nil }
+                    let noteNode = node(for: key, kind: .trashedNote(section.store, note), parent: trashNode)
+                    noteNode.children = []
+                    return noteNode
+                }
+                return trashNode
+            }
+
             roots = sections.map { section in
                 let sectionNode = node(for: .section(section.store), kind: .section(section.store), parent: nil)
                 sectionNode.children = build(section.tree, store: section.store, parent: sectionNode)
+                    + [buildTrash(section, parent: sectionNode)]
                 return sectionNode
             }
             nodes = seen
@@ -210,8 +236,7 @@ struct FilesOutlineView: NSViewRepresentable {
         }
 
         func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
-            guard let node = item as? OutlineNode else { return false }
-            return !node.isSection
+            (item as? OutlineNode)?.sidebarItem != nil
         }
 
         func outlineViewItemDidExpand(_ notification: Notification) {
@@ -239,6 +264,7 @@ struct FilesOutlineView: NSViewRepresentable {
         func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
             guard let node = item as? OutlineNode else { return false }
             // Folders are expandable even when empty, so it's clear they can hold notes.
+            if case .trash = node.kind { return !node.children.isEmpty }
             return node.isSection || node.isFolder
         }
 
@@ -272,6 +298,24 @@ struct FilesOutlineView: NSViewRepresentable {
                 }
                 cell.imageView?.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
                 return cell
+            case .trash(_, let count):
+                let cell = itemCell(in: outlineView)
+                cell.textField?.stringValue = String(localized: "Trash")
+                cell.textField?.textColor = .labelColor
+                cell.imageView?.image = NSImage(systemSymbolName: count == 0 ? "trash" : "trash.fill", accessibilityDescription: nil)
+                cell.detail.stringValue = count == 0 ? "" : count.formatted()
+                return cell
+            case .trashedNote(_, let note):
+                let cell = itemCell(in: outlineView)
+                cell.textField?.stringValue = note.title.isEmpty ? String(localized: "Untitled") : note.title
+                cell.textField?.textColor = .secondaryLabelColor
+                cell.imageView?.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+                let days = Note.daysLeftInTrash(trashedAt: note.trashedAt)
+                cell.detail.stringValue = days == 0
+                    ? String(localized: "Soon")
+                    : String(AttributedString(localized: "^[\(days) day](inflect: true)").characters)
+                cell.toolTip = String(localized: "Deleted for good in \(days) days")
+                return cell
             }
         }
 
@@ -294,18 +338,26 @@ struct FilesOutlineView: NSViewRepresentable {
             return cell
         }
 
-        private func itemCell(in outlineView: NSOutlineView) -> NSTableCellView {
+        private func itemCell(in outlineView: NSOutlineView) -> ItemCellView {
             let identifier = NSUserInterfaceItemIdentifier("item")
-            if let cell = outlineView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView {
+            if let cell = outlineView.makeView(withIdentifier: identifier, owner: nil) as? ItemCellView {
+                cell.detail.stringValue = ""
+                cell.toolTip = nil
                 return cell
             }
-            let cell = NSTableCellView()
+            let cell = ItemCellView()
             cell.identifier = identifier
             let image = NSImageView()
             let text = NSTextField(labelWithString: "")
             text.lineBreakMode = .byTruncatingTail
             text.delegate = self
-            for view in [image, text] as [NSView] {
+            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let detail = cell.detail
+            detail.textColor = .secondaryLabelColor
+            detail.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            detail.setContentHuggingPriority(.required, for: .horizontal)
+            detail.setContentCompressionResistancePriority(.required, for: .horizontal)
+            for view in [image, text, detail] as [NSView] {
                 view.translatesAutoresizingMaskIntoConstraints = false
                 cell.addSubview(view)
             }
@@ -316,8 +368,10 @@ struct FilesOutlineView: NSViewRepresentable {
                 image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                 image.widthAnchor.constraint(equalToConstant: 16),
                 text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6),
-                text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+                text.trailingAnchor.constraint(equalTo: detail.leadingAnchor, constant: -4),
                 text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                detail.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                detail.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])
             return cell
         }
@@ -325,7 +379,8 @@ struct FilesOutlineView: NSViewRepresentable {
         // MARK: Drag and drop
 
         func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
-            guard let sidebarItem = (item as? OutlineNode)?.sidebarItem else { return nil }
+            // Trashed notes stay put: Put Back takes them out.
+            guard let node = item as? OutlineNode, !node.isInTrash, let sidebarItem = node.sidebarItem else { return nil }
             let pasteboardItem = NSPasteboardItem()
             pasteboardItem.setString(sidebarItem.dragString, forType: .breveSidebarItem)
             return pasteboardItem
@@ -339,7 +394,7 @@ struct FilesOutlineView: NSViewRepresentable {
         ) -> NSDragOperation {
             // Items are sorted by name, so drops always go *onto* a folder or section header,
             // never between rows. Retarget anything else to the containing folder or section.
-            guard var target = item as? OutlineNode else { return [] }
+            guard var target = item as? OutlineNode, !target.isInTrash else { return [] }
             if target.isNote, let container = target.parent {
                 target = container
             }
@@ -410,9 +465,64 @@ struct FilesOutlineView: NSViewRepresentable {
 
         // MARK: Keyboard
 
+        /// Whether `item` is a note in the trash.
+        private func isTrashed(_ item: SidebarItem) -> Bool {
+            nodes[.item(item)]?.isInTrash ?? false
+        }
+
+        /// The selected items that aren't in the trash.
+        private var liveSelection: Set<SidebarItem> {
+            (parent?.selection ?? []).filter { !isTrashed($0) }
+        }
+
+        /// The selected notes that are in the trash.
+        private var trashedSelection: Set<NoteRef> {
+            Set((parent?.selection ?? []).filter(isTrashed).compactMap(\.noteRef))
+        }
+
+        /// Delete key: moves the selection to the trash, or, for notes already there, offers
+        /// to delete them for good.
+        func deleteSelection() {
+            if liveSelection.isEmpty {
+                confirmDeleteImmediately()
+            } else {
+                trashSelection()
+            }
+        }
+
         func trashSelection() {
-            guard let items = parent?.selection, !items.isEmpty else { return }
+            let items = liveSelection
+            guard !items.isEmpty else { return }
             parent?.actions.trash(items)
+        }
+
+        private func confirmDeleteImmediately() {
+            let notes = trashedSelection
+            guard !notes.isEmpty, let window = outline?.window else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = notes.count == 1
+                ? String(localized: "Delete this note immediately?")
+                : String(localized: "Delete \(notes.count) notes immediately?")
+            alert.informativeText = String(localized: "You can't undo this.")
+            alert.addButton(withTitle: String(localized: "Delete")).hasDestructiveAction = true
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            alert.beginSheetModal(for: window) { [weak self] response in
+                if response == .alertFirstButtonReturn { self?.parent?.actions.deleteImmediately(notes) }
+            }
+        }
+
+        private func confirmEmptyTrash(in store: StoreKind, count: Int) {
+            guard count > 0, let window = outline?.window else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = String(localized: "Delete the \(count) notes in the \(String(localized: store.title)) Trash?")
+            alert.informativeText = String(localized: "You can't undo this.")
+            alert.addButton(withTitle: String(localized: "Empty Trash")).hasDestructiveAction = true
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            alert.beginSheetModal(for: window) { [weak self] response in
+                if response == .alertFirstButtonReturn { self?.parent?.actions.emptyTrash(store) }
+            }
         }
 
         /// The selected folder, when it's the only thing selected.
@@ -494,25 +604,43 @@ struct FilesOutlineView: NSViewRepresentable {
             // (and New Note/Folder) act on it. Right-clicking within a multiple selection keeps
             // it, so Add Tag… and Move to Trash act on every selected item.
             let clicked = outline.clickedRow >= 0 ? outline.item(atRow: outline.clickedRow) as? OutlineNode : nil
-            if let clicked, !clicked.isSection, !outline.selectedRowIndexes.contains(outline.clickedRow) {
+            if let clicked, clicked.sidebarItem != nil, !outline.selectedRowIndexes.contains(outline.clickedRow) {
                 outline.selectRowIndexes([outline.clickedRow], byExtendingSelection: false)
+            }
+
+            switch clicked?.kind {
+            case .trash(let store, let count):
+                let item = menu.addItem(withTitle: String(localized: "Empty Trash…"), action: #selector(emptyTrash(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = TrashMenuTarget(store: store, count: count)
+                item.isEnabled = count > 0
+                menu.autoenablesItems = false
+                return
+            case .trashedNote:
+                menu.addItem(withTitle: String(localized: "Put Back"), action: #selector(putBack), keyEquivalent: "")
+                    .target = self
+                menu.addItem(withTitle: String(localized: "Delete Immediately…"), action: #selector(deleteImmediately), keyEquivalent: "")
+                    .target = self
+                return
+            default:
+                menu.autoenablesItems = true
             }
 
             menu.addItem(withTitle: String(localized: "New Note"), action: #selector(newNote), keyEquivalent: "")
                 .target = self
             menu.addItem(withTitle: String(localized: "New Folder"), action: #selector(newFolder), keyEquivalent: "")
                 .target = self
-            guard let clicked, !clicked.isSection else { return }
+            guard let clicked, !clicked.isSection, !liveSelection.isEmpty else { return }
             menu.addItem(.separator())
             if singleSelectedFolder != nil {
                 menu.addItem(withTitle: String(localized: "Rename…"), action: #selector(rename), keyEquivalent: "")
                     .target = self
             }
-            if parent?.selection.contains(where: { $0.noteID != nil }) == true {
+            if liveSelection.contains(where: { $0.noteID != nil }) {
                 menu.addItem(withTitle: String(localized: "Add Tag…"), action: #selector(addTag), keyEquivalent: "")
                     .target = self
             }
-            let stores = Set(parent?.selection.map(\.store) ?? [])
+            let stores = Set(liveSelection.map(\.store))
             if stores.contains(.local) {
                 menu.addItem(withTitle: String(localized: "Move to iCloud"), action: #selector(moveToICloud), keyEquivalent: "")
                     .target = self
@@ -530,7 +658,7 @@ struct FilesOutlineView: NSViewRepresentable {
 
         /// Moves the selected items in `store` to the top level of the other store.
         private func moveSelection(from store: StoreKind) {
-            let items = (parent?.selection ?? []).filter { $0.store == store }
+            let items = liveSelection.filter { $0.store == store }
             guard !items.isEmpty else { return }
             confirmMove(of: Array(items), to: store.other) { [weak self] in
                 self?.parent?.actions.moveToOtherStore(items)
@@ -542,7 +670,30 @@ struct FilesOutlineView: NSViewRepresentable {
         @objc private func rename() { renameSelectedFolder() }
         @objc private func trash() { trashSelection() }
         @objc private func addTag() { parent?.actions.addTag() }
+        @objc private func putBack() { parent?.actions.putBack(trashedSelection) }
+        @objc private func deleteImmediately() { confirmDeleteImmediately() }
+        @objc private func emptyTrash(_ sender: NSMenuItem) {
+            guard let target = sender.representedObject as? TrashMenuTarget else { return }
+            confirmEmptyTrash(in: target.store, count: target.count)
+        }
     }
+}
+
+/// The Trash a context menu's Empty Trash… item is for.
+private final class TrashMenuTarget: NSObject {
+    let store: StoreKind
+    let count: Int
+
+    init(store: StoreKind, count: Int) {
+        self.store = store
+        self.count = count
+    }
+}
+
+/// A folder, note or Trash row: an icon, the name, and a detail (a count, or days left) on
+/// the right.
+final class ItemCellView: NSTableCellView {
+    let detail = NSTextField(labelWithString: "")
 }
 
 // MARK: - Outline nodes
@@ -551,6 +702,7 @@ struct FilesOutlineView: NSViewRepresentable {
 final class OutlineNode: NSObject {
     enum Key: Hashable {
         case section(StoreKind)
+        case trash(StoreKind)
         case item(SidebarItem)
     }
 
@@ -558,6 +710,9 @@ final class OutlineNode: NSObject {
         case section(StoreKind)
         case folder(StoreKind, Folder)
         case note(StoreKind, NoteSummary)
+        /// A store's Trash, holding its trashed notes.
+        case trash(StoreKind, count: Int)
+        case trashedNote(StoreKind, TrashedNote)
     }
 
     let key: Key
@@ -573,10 +728,19 @@ final class OutlineNode: NSObject {
     var isSection: Bool { if case .section = kind { true } else { false } }
     var isFolder: Bool { if case .folder = kind { true } else { false } }
     var isNote: Bool { if case .note = kind { true } else { false } }
+    /// The Trash row, or a note in it.
+    var isInTrash: Bool {
+        switch kind {
+        case .trash, .trashedNote: true
+        default: false
+        }
+    }
 
     var store: StoreKind? {
         switch kind {
-        case .section(let store), .folder(let store, _), .note(let store, _): store
+        case .section(let store), .folder(let store, _), .note(let store, _), .trash(let store, _),
+            .trashedNote(let store, _):
+            store
         }
     }
 

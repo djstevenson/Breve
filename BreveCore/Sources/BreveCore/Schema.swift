@@ -39,6 +39,9 @@ public nonisolated struct Note: Hashable, Identifiable, Sendable {
   public var createdAt: Date
   public var modifiedAt: Date
   public var isTrashed = false
+  /// When the note was moved to the trash; it's deleted for good `Note.trashRetentionDays`
+  /// later. `nil` for notes not in the trash (and ones trashed before this was recorded).
+  public var trashedAt: Date?
 
   public init(
     id: UUID,
@@ -47,7 +50,8 @@ public nonisolated struct Note: Hashable, Identifiable, Sendable {
     body: String = "",
     createdAt: Date,
     modifiedAt: Date,
-    isTrashed: Bool = false
+    isTrashed: Bool = false,
+    trashedAt: Date? = nil
   ) {
     self.id = id
     self.folderID = folderID
@@ -56,6 +60,7 @@ public nonisolated struct Note: Hashable, Identifiable, Sendable {
     self.createdAt = createdAt
     self.modifiedAt = modifiedAt
     self.isTrashed = isTrashed
+    self.trashedAt = trashedAt
   }
 }
 
@@ -107,8 +112,8 @@ public nonisolated struct Attachment: Hashable, Identifiable, Sendable {
 
 /// Full-text index over notes (FTS5, unicode61 tokenizer with diacritics removed).
 /// Kept current by temporary triggers (see `installTriggers`), never synced.
-/// Rows refer to notes by `noteID` rather than SQLite's rowid, because `VACUUM`
-/// may renumber rowids of tables that don't have an INTEGER PRIMARY KEY.
+/// Rows refer to notes by `noteID`, and their rowid is the note's key in `noteSearchKeys`
+/// (an INTEGER PRIMARY KEY, which `VACUUM` keeps; the notes table's own rowids may change).
 @Table
 public nonisolated struct NoteText: FTS5 {
   public let noteID: Note.ID
