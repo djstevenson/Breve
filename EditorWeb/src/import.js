@@ -14,12 +14,18 @@
 // <ul> directly inside <ul>), and tables as <object><table> with a <div> per cell and no
 // header row. Other attachments (and images without data) are dropped and counted.
 
+import { formatTable, tableFromRows } from "./tables.js";
+
 const BLOCK_TAGS = new Set([
   "DIV", "P", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "TABLE", "OBJECT",
   "BLOCKQUOTE", "PRE", "HR",
 ]);
 
-/** Converts one note's body. With `keepImages`, images with data become placeholder links. */
+/**
+ * Converts one note's body. With `keepImages`, images with data become placeholder links.
+ * Without, the note comes out as earlier imports wrote it: no images, and tables unaligned
+ * with a cell's lines joined by spaces.
+ */
 function convertBody(body, keepImages) {
   const stats = { keepImages, images: [], imagesDropped: 0, attachments: 0, tables: 0 };
   const out = new Lines();
@@ -31,7 +37,7 @@ function convertBody(body, keepImages) {
 function convert(html) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const { markdown, stats } = convertBody(doc.body, true);
-  const withoutImages = stats.images.length > 0 ? convertBody(doc.body, false).markdown : markdown;
+  const withoutImages = stats.images.length > 0 || stats.tables > 0 ? convertBody(doc.body, false).markdown : markdown;
   return {
     markdown,
     markdownWithoutImages: withoutImages,
@@ -205,13 +211,17 @@ function tableLines(table, stats) {
       .map((cell) => tableCell(cell, stats))
   );
   if (rows.length === 0) return [];
-  const columns = Math.max(...rows.map((r) => r.length), 1);
-  const pad = (row) => [...row, ...Array(columns - row.length).fill("")];
-  const line = (cells) => "| " + pad(cells).join(" | ") + " |";
-  return [line(rows[0]), line(Array(columns).fill("---")), ...rows.slice(1).map(line)];
+  if (!stats.keepImages) {
+    // As earlier imports wrote tables (see convertBody).
+    const columns = Math.max(...rows.map((r) => r.length), 1);
+    const pad = (row) => [...row, ...Array(columns - row.length).fill("")];
+    const line = (cells) => "| " + pad(cells).join(" | ") + " |";
+    return [line(rows[0]), line(Array(columns).fill("---")), ...rows.slice(1).map(line)];
+  }
+  return formatTable(tableFromRows(rows));
 }
 
-/** A table cell's text on one line: a cell's lines are joined with spaces, | is escaped. */
+/** A table cell's text on one line: a cell's lines are joined with <br>, | is escaped. */
 function tableCell(cell, stats) {
   const parts = [];
   const collect = (node) => {
@@ -226,7 +236,7 @@ function tableCell(cell, stats) {
     .split("\n")
     .map((s) => s.trim())
     .filter(Boolean)
-    .join(" ")
+    .join(stats.keepImages ? "<br>" : " ")
     .replace(/\|/g, "\\|");
 }
 

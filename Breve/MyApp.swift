@@ -20,6 +20,7 @@ import SwiftUI
             BreveCommands()
             EditorModeCommands()
             InspectorCommands()
+            TableCommands()
         }
     }
 }
@@ -251,4 +252,59 @@ struct InspectorCommands: Commands {
                 .disabled(editor?.note == nil || editor?.isReadOnly != false)
         }
     }
+}
+
+/// The Table menu: editing the Markdown table at the caret. In the editor, Tab and ⇧Tab move
+/// between cells, Return adds a row, ⇧Return breaks a line within a cell, and ⌥↑/⌥↓ move rows.
+/// (Those keys aren't on the menu items: the editor handles them, and outside a table they keep
+/// their usual meaning.)
+struct TableCommands: Commands {
+    @FocusedValue(\.noteEditor) private var editor
+
+    var body: some Commands {
+        CommandMenu("Table") {
+            Button("Insert Table") { editor?.tableCommand(.insertTable) }
+                .disabled(!(editor?.canInsertTable ?? false))
+            Button("Format Table") { editor?.tableCommand(.format) }
+                .disabled(!canEdit)
+            Divider()
+            Button("Insert Row Above") { editor?.tableCommand(.insertRowAbove) }
+                .disabled(!canEdit)
+            Button("Insert Row Below") { editor?.tableCommand(.insertRowBelow) }
+                .disabled(!canEdit)
+            Button("Insert Column Left") { editor?.tableCommand(.insertColumnLeft) }
+                .disabled(!canEdit)
+            Button("Insert Column Right") { editor?.tableCommand(.insertColumnRight) }
+                .disabled(!canEdit)
+            Divider()
+            Button("Delete Row") { editor?.tableCommand(.deleteRow) }
+                .disabled(!canEdit)
+            Button("Delete Column") { editor?.tableCommand(.deleteColumn) }
+                .disabled(!canEdit)
+            Divider()
+            Button("Move Row Up") { editor?.tableCommand(.moveRowUp) }
+                .disabled(!canEdit)
+            Button("Move Row Down") { editor?.tableCommand(.moveRowDown) }
+                .disabled(!canEdit)
+            Button("Move Column Left") { editor?.tableCommand(.moveColumnLeft) }
+                .disabled(!canEdit)
+            Button("Move Column Right") { editor?.tableCommand(.moveColumnRight) }
+                .disabled(!canEdit)
+            Divider()
+            Menu("Align Column") {
+                Button("Left") { editor?.tableCommand(.alignLeft) }
+                Button("Centre") { editor?.tableCommand(.alignCenter) }
+                Button("Right") { editor?.tableCommand(.alignRight) }
+                Button("Default") { editor?.tableCommand(.alignNone) }
+            }
+            .disabled(!canEdit)
+            Divider()
+            Button("Copy as CSV") { editor?.copyTableAsCSV() }
+                .disabled(!canEdit)
+            Button("Export as CSV…") { editor?.exportTableAsCSV() }
+                .disabled(!canEdit)
+        }
+    }
+
+    private var canEdit: Bool { editor?.canEditTable ?? false }
 }

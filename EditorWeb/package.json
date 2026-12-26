@@ -4,7 +4,8 @@
   "description": "CodeMirror 6 Markdown editor bundled into Breve/Editor/editor.js",
   "scripts": {
     "build": "esbuild src/editor.js --bundle --format=iife --minify --target=safari18 --outfile=../Breve/Editor/editor.js && esbuild src/import.js --bundle --format=iife --minify --target=safari18 --outfile=../Breve/Import/htmlToMarkdown.js",
-    "watch": "npm run build -- --watch"
+    "watch": "npm run build -- --watch",
+    "test": "node --test test/"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.3",

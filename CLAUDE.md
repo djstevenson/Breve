@@ -44,8 +44,9 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   (inspector + Tags sidebar), multi-select, revision history, Quick Open,
   iCloud sync (milestone 4, tested on two Macs), attachments (milestone 5a,
   including Apple Notes images and files), two-step folder delete, Trash
-  view (30-day auto-delete). Next: the rest of milestone 5 or the command
-  palette.
+  view (30-day auto-delete), tables (editing, copy/paste, CSV; JS tests:
+  `npm test` in EditorWeb). Next: the rest of milestone 5 (export, back up
+  now) or the command palette.
 - Sync can only be tested by hand on two Macs; the second Mac builds from
   a clone of this repo.
 - Each feature goes on its own branch (feature/…); the user merges to main
