@@ -34,10 +34,20 @@ public struct BreveDatabases: Sendable {
 
 /// Opens (creating if needed) and migrates a Breve database, then installs its triggers.
 ///
-/// - Parameter url: The file to open, or `nil` for an in-memory database.
-public func openBreveDatabase(at url: URL?) throws -> any DatabaseWriter {
+/// - Parameters:
+///   - url: The file to open, or `nil` for an in-memory database.
+///   - syncContainerIdentifier: For the database that syncs: attaches the sync engine's
+///     metadata to every connection, so `BreveSync.unsentRecordCount` can read it.
+public func openBreveDatabase(at url: URL?, syncContainerIdentifier: String? = nil) throws -> any DatabaseWriter {
   var configuration = Configuration()
   configuration.foreignKeysEnabled = true
+  if let syncContainerIdentifier {
+    configuration.prepareDatabase { db in
+      // Only needed for sync progress, so the database opens even if this fails. (The sync
+      // engine attaches it to the writer itself in any case.)
+      try? db.attachMetadatabase(containerIdentifier: syncContainerIdentifier)
+    }
+  }
   let database: any DatabaseWriter =
     if let url {
       try SQLiteData.defaultDatabase(path: url.path(percentEncoded: false), configuration: configuration)
@@ -119,7 +129,10 @@ extension DependencyValues {
       let directory = URL.applicationSupportDirectory.appending(path: "Breve", directoryHint: .isDirectory)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       databases = BreveDatabases(
-        synced: try openBreveDatabase(at: directory.appending(path: "synced.sqlite")),
+        synced: try openBreveDatabase(
+          at: directory.appending(path: "synced.sqlite"),
+          syncContainerIdentifier: BreveSync.containerIdentifier
+        ),
         local: try openBreveDatabase(at: directory.appending(path: "local.sqlite"))
       )
     } else {

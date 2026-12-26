@@ -32,6 +32,12 @@ public enum BreveSync {
 
   static let firstSyncBackupName = "synced-before-sync"
 
+  /// How many records have never been sent to iCloud: all of them before the first upload.
+  /// Needs the sync metadata attached (see `openBreveDatabase(at:syncContainerIdentifier:)`).
+  public static func unsentRecordCount(db: Database) throws -> Int {
+    try SyncMetadata.where { !$0._hasLastKnownServerRecord && !$0._isDeleted }.fetchCount(db)
+  }
+
   /// The tables that sync.
   static let syncedTableNames = ["folders", "notes", "noteRevisions", "tags", "noteTags", "attachments"]
 

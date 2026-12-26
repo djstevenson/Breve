@@ -220,7 +220,10 @@ sidebar and the note pane.
   note; the note pane shows how many items are selected.
 - **Note pane:** CodeMirror editor with an Edit / Split / Preview switch, and
   a small status bar (word count, cursor position)
-- **Sidebar footer:** iCloud sync status (see Sync)
+- **Sidebar footer:** iCloud sync status (see Sync). While syncing it shows
+  progress: records still to upload (never-sent sync metadata, read through
+  the metadatabase attached to every connection), or notes downloaded so far
+  (CloudKit gives no total).
 - **Inspector** (`.inspector`, hideable, ⌥⌘0, on the right): tags as an
   `NSTokenField` with autocomplete, location, dates, and History (newest
   50, then Show All). Clicking a version shows it in the note pane under a
