@@ -46,7 +46,8 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   including Apple Notes images and files), two-step folder delete, Trash
   view (30-day auto-delete), tables (editing, copy/paste, CSV; JS tests:
   `npm test` in EditorWeb), export to Markdown files, Back Up Now (so
-  milestone 5 is done). Next: the command palette.
+  milestone 5 is done), command palette (⇧⌘P). Next: discuss our own sync
+  backend (Vapor) vs. iOS.
 - Sync can only be tested by hand on two Macs; the second Mac builds from
   a clone of this repo.
 - Each feature goes on its own branch (feature/…); the user merges to main

@@ -180,6 +180,9 @@ struct BreveCommands: Commands {
             Button("Quick Open…") { model?.showQuickOpen() }
                 .keyboardShortcut("p")
                 .disabled(model == nil)
+            Button(MenuCommands.paletteTitle) { model?.showCommandPalette() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model == nil)
         }
         // Breve doesn't print; ⌘P is Quick Open.
         CommandGroup(replacing: .printItem) {}

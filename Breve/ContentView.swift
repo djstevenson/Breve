@@ -65,6 +65,14 @@ struct ContentView: View {
                 ExportProgressView(progress: progress)
             }
         }
+        .sheet(isPresented: Binding(
+            get: { model.paletteCommands != nil },
+            set: { if !$0 { model.paletteCommands = nil } }
+        ), onDismiss: { model.runPendingPaletteCommand() }) {
+            CommandPaletteView(commands: model.paletteCommands ?? []) { command in
+                model.choosePaletteCommand(command)
+            }
+        }
         .sheet(isPresented: $model.isShowingQuickOpen) {
             QuickOpenView { note in
                 model.selection = SidebarItem(store: note.store, node: .note(note.id))
