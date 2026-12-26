@@ -2,7 +2,8 @@ import BreveCore
 import SQLiteData
 import SwiftUI
 
-/// The Files mode of the sidebar: one section per store, each a tree of folders and notes.
+/// The Files mode of the sidebar: one section per store, each a tree of folders and notes,
+/// with the store's Trash at the end.
 ///
 /// Observes both databases and hands the trees to `FilesOutlineView`, which draws them with
 /// `NSOutlineView`.
@@ -13,6 +14,8 @@ struct FilesSidebar: View {
     @FetchAll private var syncedNotes: [NoteSummary]
     @FetchAll private var localFolders: [Folder]
     @FetchAll private var localNotes: [NoteSummary]
+    @FetchAll private var syncedTrash: [TrashedNote]
+    @FetchAll private var localTrash: [TrashedNote]
 
     init(model: WindowModel) {
         @Dependency(\.breveDatabases) var databases
@@ -21,13 +24,23 @@ struct FilesSidebar: View {
         _syncedNotes = FetchAll(NoteSummary.untrashed, database: databases.synced)
         _localFolders = FetchAll(Folder.all, database: databases.local)
         _localNotes = FetchAll(NoteSummary.untrashed, database: databases.local)
+        _syncedTrash = FetchAll(TrashedNote.all, database: databases.synced)
+        _localTrash = FetchAll(TrashedNote.all, database: databases.local)
     }
 
     var body: some View {
         FilesOutlineView(
             sections: [
-                OutlineSection(store: .iCloud, tree: buildTree(folders: syncedFolders, notes: syncedNotes)),
-                OutlineSection(store: .local, tree: buildTree(folders: localFolders, notes: localNotes)),
+                OutlineSection(
+                    store: .iCloud,
+                    tree: buildTree(folders: syncedFolders, notes: syncedNotes),
+                    trash: syncedTrash
+                ),
+                OutlineSection(
+                    store: .local,
+                    tree: buildTree(folders: localFolders, notes: localNotes),
+                    trash: localTrash
+                ),
             ],
             selection: $model.selectedItems,
             renameRequest: $model.renameRequest,
@@ -40,7 +53,10 @@ struct FilesSidebar: View {
                 trash: { model.trash($0) },
                 addTag: { model.requestAddTag() },
                 move: { model.move($0, to: $1, in: $2) },
-                moveToOtherStore: { model.moveToOtherStore($0) }
+                moveToOtherStore: { model.moveToOtherStore($0) },
+                putBack: { model.putBack($0) },
+                deleteImmediately: { model.deleteImmediately($0) },
+                emptyTrash: { model.emptyTrash(in: $0) }
             )
         )
     }

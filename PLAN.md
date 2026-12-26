@@ -36,24 +36,27 @@
 | Table | Columns |
 | --- | --- |
 | `folders` | id, parentID (nullable; not a foreign key), name |
-| `notes` | id, folderID (nullable = top level; `ON DELETE SET NULL`), title (derived), body, createdAt, modifiedAt, isTrashed |
+| `notes` | id, folderID (nullable = top level; `ON DELETE SET NULL`), title (derived), body, createdAt, modifiedAt, isTrashed, trashedAt |
 | `noteRevisions` | id, noteID, body, createdAt, deviceName |
 | `tags` | id, name |
 | `noteTags` | id, noteID, tagID |
 | `attachments` | id, noteID, filename, uti, data (BLOB), createdAt |
 | `noteTexts` | FTS5 (noteID UNINDEXED, title, body; unicode61, remove_diacritics), kept current by temporary triggers, never synced |
 | `noteTrigrams` | FTS5 (noteID UNINDEXED, body; trigram, case-insensitive) for exact substring search, kept current by temporary triggers, never synced |
+| `noteSearchKeys` | id (INTEGER PRIMARY KEY), noteID: each note's rowid in both FTS tables, so the triggers find its rows through an index (FTS5 can't index noteID); never synced |
 
 - **Titles** come from the first non-blank line, minus any heading marker,
   emphasis wrapping the whole line (`**Title**`) and backslash escapes.
   `notes.title` is a cache that BreveCore rewrites on every save (so the
   tree doesn't load bodies); it's never edited directly.
 - **Sorting:** folders by name, then notes by title (Finder-style ordering).
-- **Trash:** trashing a note sets `isTrashed`. Trashing a folder trashes the
-  notes inside (moving them to the top level) and marks the folder and its
-  subfolders for deletion (see Sync: deleting folders is two steps). There's
-  no Trash view yet: trashed notes are kept but can't be seen, put back or
-  deleted for good.
+- **Trash:** trashing a note sets `isTrashed` and `trashedAt`. Trashing a
+  folder trashes the notes inside (moving them to the top level) and marks
+  the folder and its subfolders for deletion (see Sync: deleting folders is
+  two steps). Trashed notes are deleted for good 30 days after `trashedAt`
+  (or `modifiedAt`, for notes trashed before it was recorded), at launch and
+  whenever Breve comes to the front. Put Back returns a note to its folder
+  if that still exists, otherwise to the top level.
 - **Missing parents:** a folder whose parent is gone (deleted on another
   Mac) shows at the top level, and a note whose folder is deleted moves to
   the top level rather than being deleted with it.
@@ -202,6 +205,12 @@ sidebar and the note pane.
 - **Sidebar modes** (a switcher at the top, like VS Code's Activity Bar):
   - **Files:** a tree of folders *and* notes, with two top-level sections,
     "iCloud" and "On This Mac". Notes are titled by their first heading.
+    Each section ends with its store's Trash (with a count), expanding to
+    the trashed notes, newest first, each showing the days it has left.
+    Right-click: Put Back, Delete Immediately…, and Empty Trash… on the
+    Trash row; Delete on a trashed note offers to delete it for good.
+    Trashed notes can't be dragged. A selected trashed note shows read-only
+    under a banner with the days left, Put Back and Delete Immediately….
   - **Search:** results grouped by note, with matching lines shown
   - **Tags:** each tag (merged across both stores by name, ignoring case) with
     its note count, expanding to show its notes. Right-click a tag to rename

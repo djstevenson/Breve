@@ -228,6 +228,47 @@ extension DatabaseMigrator {
       .execute(db)
     }
 
+    // The Trash deletes notes for good 30 days after they were trashed. Notes already in the
+    // trash count from their last change, which is when they were trashed.
+    migrator.registerMigration("Notes remember when they were trashed") { db in
+      try #sql(#"ALTER TABLE "notes" ADD COLUMN "trashedAt" TEXT"#).execute(db)
+      try #sql(#"UPDATE "notes" SET "trashedAt" = "modifiedAt" WHERE "isTrashed""#).execute(db)
+    }
+
+    // The search indexes found a note's rows by `noteID`, which FTS5 can't index, so every
+    // save or delete scanned both indexes (deleting thousands of notes took seconds). Each note
+    // now has a key whose integer ID is its rowid in both indexes. Not synced, like the indexes.
+    migrator.registerMigration("Search index keys") { db in
+      try #sql(
+        """
+        CREATE TABLE "noteSearchKeys" (
+          "id" INTEGER PRIMARY KEY,
+          "noteID" TEXT NOT NULL
+        ) STRICT
+        """
+      )
+      .execute(db)
+      try #sql(#"CREATE INDEX "idx_noteSearchKeys_noteID" ON "noteSearchKeys"("noteID")"#).execute(db)
+      try #sql(#"INSERT INTO "noteSearchKeys" ("noteID") SELECT "id" FROM "notes""#).execute(db)
+      // Rebuild both indexes with those rowids.
+      try #sql(#"DELETE FROM "noteTexts""#).execute(db)
+      try #sql(
+        """
+        INSERT INTO "noteTexts" ("rowid", "noteID", "title", "body")
+        SELECT k."id", n."id", n."title", n."body" FROM "notes" AS n JOIN "noteSearchKeys" AS k ON k."noteID" = n."id"
+        """
+      )
+      .execute(db)
+      try #sql(#"DELETE FROM "noteTrigrams""#).execute(db)
+      try #sql(
+        """
+        INSERT INTO "noteTrigrams" ("rowid", "noteID", "body")
+        SELECT k."id", n."id", n."body" FROM "notes" AS n JOIN "noteSearchKeys" AS k ON k."noteID" = n."id"
+        """
+      )
+      .execute(db)
+    }
+
     return migrator
   }
 }

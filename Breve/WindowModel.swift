@@ -257,7 +257,8 @@ final class WindowModel {
             // `fetchOne` of an optional column gives a double optional: no row vs. NULL.
             let folderID: Folder.ID?? = withErrorReporting {
                 try databases[selection.store].read { db in
-                    try Note.find(id).select(\.folderID).fetchOne(db)
+                    // Not a trashed note's: its folder may be gone.
+                    try Note.find(id).where { !$0.isTrashed }.select(\.folderID).fetchOne(db)
                 }
             } ?? nil
             return (selection.store, folderID ?? nil)
@@ -294,6 +295,51 @@ final class WindowModel {
             FolderPurge.afterDeleting(in: store)
         }
         selectedItems.subtract(items)
+    }
+
+    /// Takes trashed notes out of the trash, back into their folders (or the top level, if
+    /// those are gone). They stay selected.
+    func putBack(_ notes: Set<NoteRef>) {
+        withErrorReporting {
+            for note in notes {
+                try databases[note.store].write { db in try Note.putBack(note.id, db: db) }
+            }
+        }
+        if notes.contains(where: { $0.store == .iCloud }) { SyncSoon.send() }
+    }
+
+    /// Deletes trashed notes for good (others are left alone). Runs off the main thread, as
+    /// a big Trash can take a moment.
+    func deleteImmediately(_ notes: Set<NoteRef>) {
+        selectedItems = selectedItems.filter { item in !(item.noteRef.map(notes.contains) ?? false) }
+        Task {
+            await withErrorReporting {
+                for store in StoreKind.allCases {
+                    let ids = notes.filter { $0.store == store }.map(\.id)
+                    guard !ids.isEmpty else { continue }
+                    _ = try await databases[store].write { db in try Note.deleteFromTrash(ids, db: db) }
+                }
+            }
+            if notes.contains(where: { $0.store == .iCloud }) { SyncSoon.send() }
+        }
+    }
+
+    /// Deletes every note in `store`'s trash for good, off the main thread.
+    func emptyTrash(in store: StoreKind) {
+        // Anything selected in this Trash is about to go.
+        selectedItems = selectedItems.filter { item in
+            guard item.store == store, let id = item.noteID else { return true }
+            let isTrashed = withErrorReporting {
+                try databases[store].read { db in try Note.find(id).where(\.isTrashed).fetchCount(db) > 0 }
+            } ?? false
+            return !isTrashed
+        }
+        Task {
+            let deleted = await withErrorReporting {
+                try await databases[store].write { db in try Note.emptyTrash(db: db) }
+            } ?? 0
+            if store == .iCloud, deleted > 0 { SyncSoon.send() }
+        }
     }
 
     // MARK: Moving

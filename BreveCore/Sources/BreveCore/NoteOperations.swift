@@ -82,12 +82,14 @@ extension Note {
     try Note.find(id).update { $0.folderID = folderID }.execute(db)
   }
 
-  /// Moves a note to the trash. Trashed notes keep their folder so they can be restored.
+  /// Moves a note to the trash. Trashed notes keep their folder so they can be put back.
   public static func trash(_ id: Note.ID, now: Date = Date(), db: Database) throws {
     try Note
       .find(id)
+      .where { !$0.isTrashed }
       .update {
         $0.isTrashed = true
+        $0.trashedAt = #bind(now)
         $0.modifiedAt = now
       }
       .execute(db)
@@ -131,6 +133,11 @@ extension Folder {
     let folders = try Folder.all.fetchAll(db)
     let folderIDs = descendantIDs(of: id, in: folders).union([id])
     let affected = folderIDs.map(Optional.some)
+    // Notes already in the trash keep their date.
+    try Note
+      .where { $0.folderID.in(affected) && $0.trashedAt.is(nil) }
+      .update { $0.trashedAt = #bind(now) }
+      .execute(db)
     try Note
       .where { $0.folderID.in(affected) }
       .update {

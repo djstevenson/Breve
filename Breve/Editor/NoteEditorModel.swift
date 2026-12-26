@@ -87,6 +87,10 @@ final class NoteEditorModel {
     var stats = Stats()
     /// The revision showing instead of the note's text, if any.
     private(set) var shownRevision: ShownRevision?
+    /// When the open note was moved to the trash, if it's there. A trashed note shows read-only.
+    private(set) var trashedSince: Date?
+    /// Whether the text can't be edited: a revision is showing, or the note is in the trash.
+    var isReadOnly: Bool { shownRevision != nil || trashedSince != nil }
     /// A message about attachments for the status bar: progress, a resize, or a problem.
     private(set) var attachmentStatus: AttachmentStatus?
 
@@ -152,17 +156,18 @@ final class NoteEditorModel {
         finishEditing()
         self.note = note
         shownRevision = nil
+        trashedSince = nil
         stats = Stats()
         loadedText = nil
         ownSaves = []
         observation?.cancel()
         observation = nil
         guard let note else { return }
-        loadedText = withErrorReporting {
-            try databases[note.store].read { db in
-                try Note.find(note.id).select(\.body).fetchOne(db)
-            }
+        let row = withErrorReporting {
+            try databases[note.store].read { db in try Note.find(note.id).fetchOne(db) }
         } ?? nil
+        loadedText = row?.body
+        trashedSince = row.flatMap(Self.trashedSince)
         sendCurrentNote()
         observe(note)
     }
@@ -170,24 +175,43 @@ final class NoteEditorModel {
     // MARK: Changes made elsewhere
 
     private func observe(_ note: NoteRef) {
-        let body = FetchOne(Note.find(note.id).select(\.body), database: databases[note.store])
+        let row = FetchOne(Note.find(note.id), database: databases[note.store])
         observation = Task { [weak self] in
-            for await body in Observations({ body.wrappedValue }) {
-                guard let body else { continue }
-                await self?.noteChanged(note, to: body)
+            for await row in Observations({ row.wrappedValue }) {
+                guard let row else { continue }
+                await self?.noteChanged(note, to: row)
             }
         }
     }
 
-    /// The open note's text in the database is now `body`.
-    private func noteChanged(_ note: NoteRef, to body: String) async {
-        guard note == self.note, let loadedText, body != loadedText, !ownSaves.contains(body) else { return }
+    /// When `note` went into the trash (its last change, if that wasn't recorded), or nil.
+    nonisolated private static func trashedSince(_ note: Note) -> Date? {
+        note.isTrashed ? note.trashedAt ?? note.modifiedAt : nil
+    }
+
+    /// The open note in the database is now `row`.
+    private func noteChanged(_ note: NoteRef, to row: Note) async {
+        guard note == self.note else { return }
+        let trashedSince = Self.trashedSince(row)
+        if trashedSince != self.trashedSince {
+            // Trashed (here or on another Mac) or put back: keep any typing, then show the
+            // note read-only, or editable again.
+            saveNow()
+            self.trashedSince = trashedSince
+            loadedText = withErrorReporting {
+                try databases[note.store].read { db in try Note.find(note.id).select(\.body).fetchOne(db) }
+            } ?? loadedText
+            sendCurrentNote()
+            return
+        }
+        let body = row.body
+        guard let loadedText, body != loadedText, !ownSaves.contains(body) else { return }
         // Typing is waiting to be saved: it's newer, and saving keeps `body` as a revision.
         if unsaved?.note == note { return }
-        guard shownRevision == nil, let bridge else {
+        guard !isReadOnly, let bridge else {
             // Not editing: show the new text next time (or now, under the revision's changes).
             self.loadedText = body
-            if shownRevision != nil { sendCurrentNote() }
+            if isReadOnly { sendCurrentNote() }
             return
         }
         let accepted = await bridge.replace(key: note.editorKey, expected: loadedText, text: body)
@@ -214,6 +238,8 @@ final class NoteEditorModel {
                 current: loadedText,
                 showChanges: shownRevision.showChanges
             )
+        } else if trashedSince != nil {
+            bridge?.showRevision(key: note.editorKey, text: loadedText, current: loadedText, showChanges: false)
         } else {
             bridge?.load(key: note.editorKey, text: loadedText)
             applyReveal()
@@ -281,7 +307,7 @@ final class NoteEditorModel {
 
     /// Note › Save Version: saves and records a revision of the current note now.
     func saveVersion() {
-        guard let note, shownRevision == nil else { return }
+        guard let note, !isReadOnly else { return }
         saveNow()
         needsRevision.insert(note)
         revisionTask?.cancel()
@@ -321,7 +347,7 @@ final class NoteEditorModel {
     /// Stores files as attachments of the open note (downscaling large images), and returns
     /// their Markdown links in order. The status bar shows progress, then any resize or problem.
     func attach(_ files: [IncomingFile], toNoteWithKey key: String) async -> [String] {
-        guard let note = NoteRef(editorKey: key), note == self.note, shownRevision == nil, !files.isEmpty else {
+        guard let note = NoteRef(editorKey: key), note == self.note, !isReadOnly, !files.isEmpty else {
             return []
         }
         let images = files.filter { UTType(filenameExtension: ($0.name as NSString).pathExtension)?.conforms(to: .image) ?? false
@@ -388,7 +414,7 @@ final class NoteEditorModel {
 
     /// Note › Attach File…: choose files, then attach them at the caret.
     func chooseFilesToAttach() {
-        guard let note, shownRevision == nil else { return }
+        guard let note, !isReadOnly else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false

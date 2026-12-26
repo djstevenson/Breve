@@ -71,47 +71,33 @@ func migrateBreveDatabase(_ database: any DatabaseWriter, backupName: String?, b
 
 /// Keeps the `noteTexts` and `noteTrigrams` full-text indexes in step with `notes`.
 /// Temporary triggers aren't part of the schema, so they're never synced.
+///
+/// Each note's rows in the indexes have the rowid of its row in `noteSearchKeys`, so they're
+/// found through an index (FTS5 can't index `noteID` itself).
 func installTriggers(_ db: Database) throws {
-  try Note.createTemporaryTrigger(
-    after: .insert { new in
-      NoteText.insert {
-        NoteText.Columns(noteID: new.id, title: new.title, body: new.body)
-      }
-      NoteTrigram.insert {
-        NoteTrigram.Columns(noteID: new.id, body: new.body)
-      }
-    }
-  )
-  .execute(db)
+  let key = #"(SELECT max("id") FROM "noteSearchKeys" WHERE "noteID" = "#
+  try db.execute(sql: """
+    CREATE TEMP TRIGGER "breve_notes_search_insert" AFTER INSERT ON "notes" BEGIN
+      INSERT INTO "noteSearchKeys" ("noteID") VALUES (new."id");
+      INSERT INTO "noteTexts" ("rowid", "noteID", "title", "body")
+        VALUES (\(key)new."id"), new."id", new."title", new."body");
+      INSERT INTO "noteTrigrams" ("rowid", "noteID", "body")
+        VALUES (\(key)new."id"), new."id", new."body");
+    END;
 
-  try Note.createTemporaryTrigger(
-    after: .update {
-      ($0.title, $0.body)
-    } forEachRow: { _, new in
-      NoteText
-        .where { $0.noteID.eq(new.id) }
-        .update {
-          $0.title = new.title
-          $0.body = new.body
-        }
-      NoteTrigram
-        .where { $0.noteID.eq(new.id) }
-        .update { $0.body = new.body }
-    }
-  )
-  .execute(db)
+    CREATE TEMP TRIGGER "breve_notes_search_update" AFTER UPDATE OF "title", "body" ON "notes" BEGIN
+      UPDATE "noteTexts" SET "title" = new."title", "body" = new."body"
+        WHERE "rowid" = \(key)new."id");
+      UPDATE "noteTrigrams" SET "body" = new."body"
+        WHERE "rowid" = \(key)new."id");
+    END;
 
-  try Note.createTemporaryTrigger(
-    after: .delete { old in
-      NoteText
-        .where { $0.noteID.eq(old.id) }
-        .delete()
-      NoteTrigram
-        .where { $0.noteID.eq(old.id) }
-        .delete()
-    }
-  )
-  .execute(db)
+    CREATE TEMP TRIGGER "breve_notes_search_delete" AFTER DELETE ON "notes" BEGIN
+      DELETE FROM "noteTexts" WHERE "rowid" = \(key)old."id");
+      DELETE FROM "noteTrigrams" WHERE "rowid" = \(key)old."id");
+      DELETE FROM "noteSearchKeys" WHERE "noteID" = old."id";
+    END;
+    """)
 }
 
 // MARK: - Dependency
