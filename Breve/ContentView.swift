@@ -60,6 +60,11 @@ struct ContentView: View {
         .sheet(isPresented: $model.isRestoringImagesFromNotes) {
             AppleNotesImportView(purpose: .restoreImages)
         }
+        .sheet(isPresented: .constant(model.exportProgress != nil)) {
+            if let progress = model.exportProgress {
+                ExportProgressView(progress: progress)
+            }
+        }
         .sheet(isPresented: $model.isShowingQuickOpen) {
             QuickOpenView { note in
                 model.selection = SidebarItem(store: note.store, node: .note(note.id))

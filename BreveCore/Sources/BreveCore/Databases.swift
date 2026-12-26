@@ -135,6 +135,7 @@ extension DependencyValues {
         ),
         local: try openBreveDatabase(at: directory.appending(path: "local.sqlite"))
       )
+      withErrorReporting { try Backup.prune(directory.appending(path: "Backups", directoryHint: .isDirectory)) }
     } else {
       databases = try .inMemory()
     }

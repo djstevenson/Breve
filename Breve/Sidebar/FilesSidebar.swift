@@ -56,7 +56,8 @@ struct FilesSidebar: View {
                 moveToOtherStore: { model.moveToOtherStore($0) },
                 putBack: { model.putBack($0) },
                 deleteImmediately: { model.deleteImmediately($0) },
-                emptyTrash: { model.emptyTrash(in: $0) }
+                emptyTrash: { model.emptyTrash(in: $0) },
+                export: { model.exportSelection() }
             )
         )
     }
