@@ -50,6 +50,11 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   `docker run --rm -v "$PWD/BreveSyncAPI":/pkg -w /pkg swift:6.4.4-resolute
   swift test --scratch-path /tmp/build` (Docker runs through Colima:
   `colima start` first)
+- BreveServer (in BreveServer/): `docker compose up -d db` (Postgres 18 on
+  localhost:5433, databases breve and breve_test), then `swift test`, or
+  `swift run breve-server migrate --yes`, `swift run breve-server devices
+  add "Name"` (prints the token once), `swift run breve-server serve`.
+  Tests wipe breve_test and run serialized.
 - Done: core, Mac UI, exact/regex search, Apple Notes import, tags
   (inspector + Tags sidebar), multi-select, revision history, Quick Open,
   iCloud sync (milestone 4, tested on two Macs), attachments (milestone 5a,
