@@ -830,11 +830,15 @@ func insertOldNote(in folderID: Folder.ID?, body: String, db: Database) throws -
   let now = Date()
   try #sql(
     """
-    INSERT INTO "notes" ("id", "folderID", "title", "body", "createdAt", "modifiedAt")
-    VALUES (\(bind: id), \(bind: folderID), \(bind: deriveTitle(from: body)), \(bind: body), \(bind: now), \(bind: now))
+    INSERT INTO "notes" ("id", "title", "body", "createdAt", "modifiedAt")
+    VALUES (\(bind: id), \(bind: deriveTitle(from: body)), \(bind: body), \(bind: now), \(bind: now))
     """
   )
   .execute(db)
+  // Separately: `#sql` warns about binding an optional.
+  if let folderID {
+    try #sql(#"UPDATE "notes" SET "folderID" = \#(bind: folderID) WHERE "id" = \#(bind: id)"#).execute(db)
+  }
   return id
 }
 

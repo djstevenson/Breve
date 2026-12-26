@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // notifications, which only arrive once the app has registered with APNs.
         guard syncEngine != nil else { return }
         NSApplication.shared.registerForRemoteNotifications()
+        SyncSoon.watchForChanges()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -41,9 +42,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // engine's own scheduling, so they aren't reported here. Then finish deleting any
         // folders that were waiting (this also runs at launch, which activates the app).
         let syncEngine = self.syncEngine
+        polling?.cancel()
+        polling = nil
         Task {
             try? await syncEngine?.fetchChanges()
             FolderPurge.purgeAll()
+        }
+    }
+
+    /// Fetches iCloud changes now and then while Breve is in the background.
+    private var polling: Task<Void, Never>?
+
+    func applicationDidResignActive(_ notification: Notification) {
+        // In the background, CloudKit's pushes (low priority) can arrive minutes late, so a
+        // window left open on another Mac would lag behind. Fetching is cheap when nothing
+        // has changed.
+        guard let syncEngine else { return }
+        polling?.cancel()
+        polling = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                try? await syncEngine.fetchChanges()
+            }
         }
     }
 
@@ -56,17 +77,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Uploads iCloud changes promptly. The sync engine schedules uploads itself, sometimes a minute
-/// or so after a change; this asks it to send shortly after the user stops editing.
+/// or so after a change; this asks it to send a second after the last change.
 @MainActor
 enum SyncSoon {
     private static var task: Task<Void, Never>?
+    /// Keeps the observation of the synced database alive.
+    private static var observer: AnyObject?
+
+    /// Sends soon after any change to the synced tables: edits, renames, moves, tags, trash…
+    /// Changes the sync engine itself writes (fetched from iCloud) also trigger this; sending
+    /// with nothing to send costs nothing.
+    static func watchForChanges() {
+        @Dependency(\.breveDatabases) var databases
+        observer = BreveSync.observeChanges(in: databases.synced) {
+            Task { @MainActor in send() }
+        }
+    }
 
     /// Sends pending changes after a short pause. Calls in quick succession send once.
     static func send() {
         @Dependency(\.breveSyncEngine) var syncEngine
         guard let syncEngine else { return }
         task?.cancel()
-        task = Task {
+        // Detached: a task that inherited a CloudKit delegate callback's context would crash
+        // CKSyncEngine ("Cannot await a call into CKSyncEngine from within a delegate callback").
+        task = Task.detached {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
             // Failures (e.g. offline) are retried by the engine's own scheduling.

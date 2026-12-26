@@ -1,5 +1,6 @@
 import CloudKit
 import Foundation
+import GRDB
 import SQLiteData
 
 // iCloud sync of synced.sqlite through SQLiteData's SyncEngine. local.sqlite never syncs, and
@@ -30,6 +31,28 @@ public enum BreveSync {
   }
 
   static let firstSyncBackupName = "synced-before-sync"
+
+  /// The tables that sync.
+  static let syncedTableNames = ["folders", "notes", "noteRevisions", "tags", "noteTags", "attachments"]
+
+  /// Calls `onChange` (on the database's writer queue) after each transaction that changes a
+  /// synced table, until the returned value is cancelled or released. Changes the sync engine
+  /// writes itself (fetched from iCloud) are skipped: those happen inside CloudKit's delegate
+  /// callbacks, where asking the engine to send crashes, and there's nothing to send anyway.
+  public static func observeChanges(
+    in database: any DatabaseWriter,
+    onChange: @escaping @Sendable () -> Void
+  ) -> AnyDatabaseCancellable {
+    let observation = DatabaseRegionObservation(
+      tracking: syncedTableNames.map { SQLRequest<Row>(sql: "SELECT * FROM \"\($0)\"") }
+    )
+    return observation.start(in: database) { error in
+      reportIssue(error)
+    } onChange: { _ in
+      guard !SyncEngine.isSynchronizing else { return }
+      onChange()
+    }
+  }
 }
 
 /// When the iCloud account signs out or changes, the sync engine deletes the synced data on

@@ -163,11 +163,13 @@ the match in the editor. Searches query both databases and merge the results.
   Couldn't sync / iCloud unavailable, with the last sync time. Clicking it,
   or File › Sync Now (⌥⌘R), syncs now.
 - **Promptness:** the app registers for push notifications and fetches as
-  soon as one arrives, and whenever Breve becomes active. An iCloud note's
-  edit is sent about a second after typing pauses. Edits reach a Breve
-  that's frontmost on the other Mac in a second or two; in the background,
-  low-priority pushes and App Nap can delay them until Breve is next
-  activated.
+  soon as one arrives, and whenever Breve becomes active. Any change to a
+  synced table (edits, renames, moves, tags, trash; observed with GRDB's
+  `DatabaseRegionObservation` in `BreveSync.observeChanges`) is sent about
+  a second after the last one. Changes reach a Breve that's frontmost on
+  the other Mac in a second or two. In the background, pushes are low
+  priority, so Breve also fetches every 30 seconds while it isn't active
+  (App Nap may stretch that).
 - **Deleting folders is two steps.** iCloud refuses to delete a folder while
   a note there still refers to it (for example when the note's own change
   failed in the same batch), and SQLiteData then restores the folder. So
@@ -193,9 +195,6 @@ the match in the editor. Searches query both databases and merge the results.
   Account" (the developer Apple ID differs from the iCloud one).
 - **Later:**
   - Deploy the CloudKit schema to production before any release build.
-  - Optional polling while a Breve window is visible in the background.
-  - Prompt sending for renames, moves, tags and new notes (they use the
-    engine's schedule, up to about a minute).
   - Warn if the open note is permanently deleted on another Mac.
 
 ## UI
