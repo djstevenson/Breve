@@ -56,6 +56,20 @@ protocol EditorBridge: AnyObject {
     /// Swaps in a change made elsewhere, keeping the cursor. Returns `false`, changing nothing,
     /// if the editor no longer holds `expected` because the user has typed since.
     func replace(key: String, expected: String, text: String) async -> Bool
+    /// Runs a Table menu command at the caret. Returns whether it applied.
+    func tableCommand(_ command: TableCommand) async -> Bool
+    /// The table at the caret as CSV, if the caret is in one.
+    func tableCSV() async -> String?
+    /// Inserts CSV text as a table at the caret. Returns `false` if it's empty or too big.
+    func insertCSV(key: String, text: String) async -> Bool
+}
+
+/// The Table menu's commands, named as the editor's JavaScript knows them (tableEditing.js).
+enum TableCommand: String {
+    case insertTable, format
+    case insertRowAbove, insertRowBelow, deleteRow, moveRowUp, moveRowDown
+    case insertColumnLeft, insertColumnRight, deleteColumn, moveColumnLeft, moveColumnRight
+    case alignLeft, alignCenter, alignRight, alignNone
 }
 
 /// A revision showing read-only in the editor, in place of the note's text.
@@ -81,6 +95,8 @@ final class NoteEditorModel {
         var line = 1
         var column = 1
         var words = 0
+        /// Whether the caret is in a table (in an editable note).
+        var inTable = false
     }
 
     private(set) var note: NoteRef?
@@ -426,8 +442,63 @@ final class NoteEditorModel {
             return IncomingFile(name: url.lastPathComponent, uti: uti, data: data)
         }
         Task {
-            let links = await attach(files, toNoteWithKey: note.editorKey)
+            // CSV files go in as tables, unless they're too big; then they're attached.
+            var others: [IncomingFile] = []
+            for file in files {
+                let isCSV = file.uti.flatMap(UTType.init)?.conforms(to: .commaSeparatedText) ?? false
+                    || (file.name as NSString).pathExtension.lowercased() == "csv"
+                if isCSV, let text = String(data: file.data, encoding: .utf8),
+                    await bridge?.insertCSV(key: note.editorKey, text: text) == true
+                {
+                    continue
+                }
+                others.append(file)
+            }
+            let links = await attach(others, toNoteWithKey: note.editorKey)
             if !links.isEmpty { bridge?.insertLinks(key: note.editorKey, links: links) }
+        }
+    }
+
+    // MARK: Tables
+
+    /// Whether the Table menu's commands apply: the caret is in a table of an editable note.
+    var canEditTable: Bool { note != nil && !isReadOnly && stats.inTable }
+
+    /// Whether a table can be inserted.
+    var canInsertTable: Bool { note != nil && !isReadOnly }
+
+    func tableCommand(_ command: TableCommand) {
+        guard command == .insertTable ? canInsertTable : canEditTable else { return }
+        Task { _ = await bridge?.tableCommand(command) }
+    }
+
+    /// Table › Copy as CSV.
+    func copyTableAsCSV() {
+        guard canEditTable else { return }
+        Task {
+            guard let csv = await bridge?.tableCSV() else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(csv, forType: .string)
+            NSPasteboard.general.setString(csv, forType: NSPasteboard.PasteboardType(UTType.commaSeparatedText.identifier))
+        }
+    }
+
+    /// Table › Export as CSV…: saves the table at the caret to a file.
+    func exportTableAsCSV() {
+        guard canEditTable, let note else { return }
+        Task {
+            guard let csv = await bridge?.tableCSV() else { return }
+            let title = withErrorReporting {
+                try databases[note.store].read { db in try Note.find(note.id).select(\.title).fetchOne(db) }
+            } ?? nil
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.commaSeparatedText]
+            panel.nameFieldStringValue = ((title?.isEmpty == false ? title : nil) ?? String(localized: "Table"))
+                .replacingOccurrences(of: "/", with: "-") + ".csv"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            withErrorReporting {
+                try Data(csv.utf8).write(to: url, options: .atomic)
+            }
         }
     }
 

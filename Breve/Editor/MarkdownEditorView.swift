@@ -102,6 +102,50 @@ struct MarkdownEditorView: NSViewRepresentable {
             }
         }
 
+        func tableCommand(_ command: TableCommand) async -> Bool {
+            guard isReady, let webView else { return false }
+            do {
+                let applied = try await webView.callAsyncJavaScript(
+                    "return breve.table(command)",
+                    arguments: ["command": command.rawValue],
+                    contentWorld: .page
+                )
+                return applied as? Bool ?? false
+            } catch {
+                reportIssue(error)
+                return false
+            }
+        }
+
+        func tableCSV() async -> String? {
+            guard isReady, let webView else { return nil }
+            do {
+                return try await webView.callAsyncJavaScript(
+                    "return breve.tableCSV()",
+                    arguments: [:],
+                    contentWorld: .page
+                ) as? String
+            } catch {
+                reportIssue(error)
+                return nil
+            }
+        }
+
+        func insertCSV(key: String, text: String) async -> Bool {
+            guard isReady, let webView else { return false }
+            do {
+                let inserted = try await webView.callAsyncJavaScript(
+                    "return breve.insertCSV(noteID, text)",
+                    arguments: ["noteID": key, "text": text],
+                    contentWorld: .page
+                )
+                return inserted as? Bool ?? false
+            } catch {
+                reportIssue(error)
+                return false
+            }
+        }
+
         func insertLinks(key: String, links: [String]) {
             guard isReady, let webView else { return }
             webView.callAsyncJavaScript(
@@ -198,7 +242,8 @@ struct MarkdownEditorView: NSViewRepresentable {
                     .init(
                         line: body["line"] as? Int ?? 1,
                         column: body["column"] as? Int ?? 1,
-                        words: body["words"] as? Int ?? 0
+                        words: body["words"] as? Int ?? 0,
+                        inTable: body["inTable"] as? Bool ?? false
                     )
                 )
             case "openAttachment":

@@ -4,13 +4,16 @@
 //   .reveal(noteID, line, from, to), .showRevision(noteID, text, currentText, showChanges),
 //   .replace(noteID, expected, text) → Bool   (a change made elsewhere, e.g. synced)
 //   .insertLinks(noteID, links)                (attachments chosen with Note › Attach File…)
+//   .table(command) → Bool                     (Table menu; see tableEditing.js)
+//   .tableCSV() → String?                      (the table at the caret, for Copy/Export as CSV)
+//   .insertCSV(noteID, text) → Bool            (a CSV file as a table; false if too big)
 // JS → Swift with a reply (window.webkit.messageHandlers.attach.postMessage):
 //   { noteID, files: [{ name, type, data }] } → [Markdown link]   pasted or dropped files
 // JS → Swift (window.webkit.messageHandlers.breve.postMessage):
 //   { type: "ready" }
 //   { type: "changed", noteID, text }          at most once per animation frame; Swift
 //                                              keeps the latest text and debounces saving
-//   { type: "selection", line, column, words }
+//   { type: "selection", line, column, words, inTable }
 //   { type: "log", level, message }            console errors, for debugging in Xcode
 //   { type: "openAttachment", id }             open a file attachment in Quick Look
 //
@@ -19,7 +22,7 @@
 import { EditorView, Decoration, WidgetType, keymap, drawSelection, highlightActiveLine, rectangularSelection,
   crosshairCursor, dropCursor, highlightSpecialChars } from "@codemirror/view";
 import { EditorState, StateField, Transaction, Annotation } from "@codemirror/state";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from "@codemirror/commands";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -27,12 +30,31 @@ import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-mar
 import { unifiedMergeView } from "@codemirror/merge";
 import MarkdownIt from "markdown-it";
 import taskLists from "markdown-it-task-lists";
+import { tableEditing, tableDisplay, tableAt, isInTable, runTableCommand, tableCSVAt } from "./tableEditing.js";
+import {
+  looksLikeTSV, tableFromDelimited, tableFromRows, formatTable, cellFromText, splitRow, isDelimiterRow,
+  tableToHTML,
+} from "./tables.js";
 
 // Preview renderer. `html: false` escapes raw HTML in notes, so nothing in a note can
 // run script or inject markup; markdown-it also refuses javascript: and similar links.
 // breaks: a single newline is a line break, as in Apple Notes and Obsidian.
 const md = new MarkdownIt({ html: false, linkify: true, typographer: false, breaks: true })
   .use(taskLists, { enabled: false });
+
+// The one piece of raw HTML allowed: <br>, which is how a table cell holds a line break.
+md.inline.ruler.before("html_inline", "breve_br", (state, silent) => {
+  const match = /^<br\s*\/?>/i.exec(state.src.slice(state.pos, state.pos + 8));
+  if (!match) return false;
+  if (!silent) state.push("hardbreak", "br", 0);
+  state.pos += match[0].length;
+  return true;
+});
+
+// Tables sit in a box that scrolls sideways when wide, and within itself when long (keeping
+// the header row in view).
+md.renderer.rules.table_open = () => '<div class="table-wrap"><table>\n';
+md.renderer.rules.table_close = () => "</table></div>\n";
 
 function post(message) {
   window.webkit?.messageHandlers?.breve?.postMessage(message);
@@ -78,7 +100,13 @@ function countWords(doc) {
 function postSelection(state) {
   const head = state.selection.main.head;
   const line = state.doc.lineAt(head);
-  post({ type: "selection", line: line.number, column: head - line.from + 1, words: countWords(state.doc) });
+  post({
+    type: "selection",
+    line: line.number,
+    column: head - line.from + 1,
+    words: countWords(state.doc),
+    inTable: !state.readOnly && isInTable(state),
+  });
 }
 
 /** Marks a transaction that applies a change made elsewhere, which Swift already has. */
@@ -126,6 +154,7 @@ function extensions() {
     EditorView.lineWrapping,
     // GitHub-flavoured Markdown: tables, task lists, strikethrough, autolinks.
     markdown({ base: markdownLanguage }),
+    tableEditing(),
     keymap.of([
       ...closeBracketsKeymap,
       ...markdownKeymap,
@@ -155,6 +184,7 @@ function revisionExtensions(originalText) {
     highlightSelectionMatches(),
     EditorView.lineWrapping,
     markdown({ base: markdownLanguage }),
+    tableDisplay(),
     keymap.of([...defaultKeymap, ...searchKeymap]),
     EditorState.readOnly.of(true),
     theme,
@@ -284,7 +314,20 @@ function insertLinksAt(links, pos) {
 async function attach(fileList, pos) {
   const noteID = currentNoteID;
   if (previewOverride !== null || !noteID) return;
-  const files = await Promise.all([...fileList].map(async (file) => ({
+  // CSV files go in as tables (unless they're too big).
+  const others = [];
+  for (const file of fileList) {
+    const isCSV = /\.csv$/i.test(file.name) || file.type === "text/csv";
+    const table = isCSV && file.size <= CSV_MAX_BYTES ? tableFromCSV(await file.text()) : null;
+    if (table && noteID === currentNoteID && previewOverride === null) {
+      insertBlock(view, table, { from: pos, to: pos });
+      pos = view.state.selection.main.head;
+    } else {
+      others.push(file);
+    }
+  }
+  if (others.length === 0) return;
+  const files = await Promise.all(others.map(async (file) => ({
     // A pasted screenshot is just "image.png".
     name: file.name && file.name !== "image.png" ? file.name : "Pasted image.png",
     type: file.type,
@@ -325,10 +368,18 @@ function hideDropTarget(view) {
 /** Paste or drop files (screenshots, photos, PDFs…) into the editor to attach them. */
 const attachFiles = EditorView.domEventHandlers({
   paste(event, view) {
-    if (!shouldAttach(event.clipboardData)) return false;
-    event.preventDefault();
-    attach(event.clipboardData.files, view.state.selection.main.head).catch((error) => console.error(error));
-    return true;
+    if (shouldAttach(event.clipboardData)) {
+      event.preventDefault();
+      attach(event.clipboardData.files, view.state.selection.main.head).catch((error) => console.error(error));
+      return true;
+    }
+    return pasteTable(event, view);
+  },
+  copy(event, view) {
+    return copyTable(event, view, false);
+  },
+  cut(event, view) {
+    return copyTable(event, view, true);
   },
   dragover(event, view) {
     if (![...(event.dataTransfer?.types ?? [])].includes("Files")) return false;
@@ -354,6 +405,145 @@ const attachFiles = EditorView.domEventHandlers({
     return true;
   },
 });
+
+// MARK: Tables on the clipboard
+
+/** CSV files bigger than this, or with more rows, are attached as files instead. */
+const CSV_MAX_BYTES = 1_000_000;
+const CSV_MAX_ROWS = 2000;
+
+/** A CSV file's text as a formatted table, or null if it's empty or too big. */
+function tableFromCSV(text) {
+  const table = tableFromDelimited(text.replace(/^\uFEFF/, ""), ",");
+  if (!table || table.rows.length > CSV_MAX_ROWS) return null;
+  return formatTable(table).join("\n");
+}
+
+/** Marks HTML that Breve put on the clipboard, so pasting it back uses the Markdown. */
+const CLIPBOARD_MARKER = '<meta name="generator" content="Breve">';
+
+/**
+ * Inserts `block` (Markdown lines) in place of `range` (by default the selection), on lines
+ * of its own: blank lines separate it from text around it. The caret goes after it.
+ */
+function insertBlock(view, block, range = null, extra = {}) {
+  const { state } = view;
+  const { from, to } = range ?? state.selection.main;
+  const startLine = state.doc.lineAt(from);
+  const endLine = state.doc.lineAt(to);
+  const textBefore = state.doc.sliceString(startLine.from, from);
+  const textAfter = state.doc.sliceString(to, endLine.to);
+  const previousLine = startLine.number > 1 ? state.doc.line(startLine.number - 1).text : "";
+  const nextLine = endLine.number < state.doc.lines ? state.doc.line(endLine.number + 1).text : "";
+  const before = textBefore.trim() !== "" ? "\n\n" : textBefore === "" && previousLine.trim() !== "" ? "\n" : "";
+  const after = textAfter.trim() !== "" ? "\n\n" : nextLine.trim() !== "" ? "\n" : "";
+  view.dispatch({
+    changes: { from, to, insert: before + block + after },
+    selection: { anchor: from + before.length + block.length },
+    userEvent: "input.paste",
+    scrollIntoView: true,
+    ...extra,
+  });
+}
+
+/** Text of an HTML node: <br> and block elements start lines; other whitespace collapses. */
+function htmlText(node) {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent.replace(/\s+/g, " ");
+  if (node.nodeType !== Node.ELEMENT_NODE) return "";
+  const tag = node.tagName;
+  if (["STYLE", "SCRIPT", "HEAD", "TITLE", "META"].includes(tag)) return "";
+  if (tag === "BR") return "\n";
+  const inner = [...node.childNodes].map(htmlText).join("");
+  return /^(P|DIV|LI|TR|H[1-6]|BLOCKQUOTE|PRE|UL|OL|SECTION|ARTICLE|BODY)$/.test(tag) ? `\n${inner}\n` : inner;
+}
+
+/** A pasted HTML <table> as a formatted Markdown table. Merged cells are padded with blanks. */
+function tableFromHTML(element) {
+  const rows = [...element.rows].map((row) => [...row.cells].flatMap((cell) =>
+    [cellFromText(htmlText(cell)), ...Array(Math.max(0, cell.colSpan - 1)).fill("")]
+  ));
+  const filled = rows.filter((row) => row.some((cell) => cell !== ""));
+  return filled.length > 0 ? formatTable(tableFromRows(filled)).join("\n") : null;
+}
+
+/** Pasted HTML with tables, as Markdown: the tables converted, the text around them kept. */
+function markdownFromHTML(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const tables = [...doc.querySelectorAll("table")].filter((table) => !table.parentElement?.closest("table"));
+  if (tables.length === 0) return null;
+  const converted = tables.map(tableFromHTML);
+  tables.forEach((table, i) => table.replaceWith(doc.createTextNode(`\u0000${i}\u0000`)));
+  const text = htmlText(doc.body)
+    .split("\n")
+    .map((line) => line.trim())
+    .join("\n")
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => (converted[i] ? `\n\n${converted[i]}\n\n` : ""))
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text === "" ? null : text;
+}
+
+/**
+ * Cells from a spreadsheet (tab-separated text) or tables in HTML (Safari, Mail, Notes,
+ * Word) paste as Markdown tables. The raw paste comes first, as its own undo step, so ⌘Z
+ * gives the plain text instead.
+ */
+function pasteTable(event, view) {
+  const data = event.clipboardData;
+  if (!data || view.state.readOnly) return false;
+  const text = data.getData("text/plain");
+  const html = data.getData("text/html");
+  if (html.includes(CLIPBOARD_MARKER)) return false;
+  let markdown = null;
+  if (looksLikeTSV(text)) {
+    const table = tableFromDelimited(text, "\t");
+    markdown = table && formatTable(table).join("\n");
+  } else if (/<table[\s>]/i.test(html)) {
+    markdown = markdownFromHTML(html);
+  }
+  if (!markdown) return false;
+  event.preventDefault();
+  const from = view.state.selection.main.from;
+  view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+  insertBlock(view, markdown, { from, to: from + text.length }, {
+    annotations: isolateHistory.of("before"),
+  });
+  return true;
+}
+
+/**
+ * Copying table rows also puts an HTML table on the clipboard, so they paste as a table into
+ * Numbers, Mail or Pages. A selection that spans text and whole tables gets HTML for all of it.
+ */
+function copyTable(event, view, cut) {
+  const { state } = view;
+  const selection = state.selection.main;
+  if (selection.empty || !event.clipboardData) return false;
+  const text = state.sliceDoc(selection.from, selection.to);
+  let html = null;
+  const info = tableAt(state, selection.from);
+  if (info && selection.to <= info.to) {
+    // Within one table: the rows touched, if more than one.
+    const first = state.doc.lineAt(selection.from).number;
+    const last = state.doc.lineAt(selection.to).number;
+    if (last === first) return false;
+    const lines = [];
+    for (let n = first; n <= last; n++) {
+      const line = state.doc.line(n).text;
+      if (!isDelimiterRow(line)) lines.push(splitRow(line));
+    }
+    const includesHeader = first === state.doc.lineAt(info.from).number;
+    html = tableToHTML(tableFromRows(lines), (cell) => md.renderInline(cell), { header: includesHeader });
+  } else if (text.split("\n").some(isDelimiterRow)) {
+    html = md.render(text);
+  }
+  if (html === null) return false;
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", text);
+  event.clipboardData.setData("text/html", CLIPBOARD_MARKER + html);
+  if (cut) view.dispatch({ changes: selection, userEvent: "delete.cut", scrollIntoView: true });
+  return true;
+}
 
 // MARK: Preview
 
@@ -495,6 +685,26 @@ window.breve = {
     view.scrollDOM.scrollTop = 0;
     preview.scrollTop = 0;
     renderPreview();
+  },
+  /** Runs a Table menu command at the caret (see tableEditing.js). */
+  table(command) {
+    if (previewOverride !== null) return false;
+    const applied = runTableCommand(view, command);
+    if (applied) view.focus();
+    return applied;
+  },
+  /** The table at the caret as CSV, or null. */
+  tableCSV() {
+    return tableCSVAt(view.state);
+  },
+  /** Inserts CSV text as a table at the caret; false if it's empty or too big. */
+  insertCSV(noteID, text) {
+    if (noteID !== currentNoteID || previewOverride !== null) return false;
+    const table = tableFromCSV(text);
+    if (!table) return false;
+    insertBlock(view, table);
+    view.focus();
+    return true;
   },
   /** Shows the editor, the preview, or both side by side. The editor keeps its state. */
   setMode(newMode) {

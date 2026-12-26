@@ -101,9 +101,25 @@
   HTML disabled, single newlines kept as line breaks) in the same WKWebView;
   a side-by-side pane first; Obsidian-style inline preview using
   CM6 decorations maybe later
-- Tables: copying puts Markdown, tab-separated text and HTML on the
-  pasteboard. Pasting tab-separated text (from Numbers or Excel) creates a
-  Markdown table.
+- Tables stay GFM pipe tables; the logic is in `EditorWeb/src/tables.js`
+  (pure, tested with `npm test`), the CodeMirror side in `tableEditing.js`.
+  - Editing: Tab/⇧Tab move between cells (Tab from the last cell adds a
+    row), Return adds a row (on an empty last row it leaves the table),
+    ⇧Return inserts `<br>` (a line break in the cell), ⌥↑/⌥↓ move rows
+    below the header. A Table menu has insert/delete/move rows and columns,
+    column alignment, Format Table, Insert Table, Copy as CSV and Export as
+    CSV….
+  - Columns re-align on Tab/Return, on table commands, and when the caret
+    leaves a table you edited; untouched tables are never rewritten. Width
+    counts CJK and emoji as 2. Table lines don't wrap in the editor.
+  - Paste: tab-separated text (Numbers, Excel) or HTML with a `<table>`
+    (Safari, Mail, Notes) becomes a table; ⌘Z gives the raw paste. Copying
+    table rows adds an HTML table to the pasteboard, marked so Breve's own
+    copies paste back as Markdown. CSV files (up to 2,000 rows / 1 MB)
+    dropped, pasted or attached become tables.
+  - Preview: `<br>` (only) renders as a line break; tables sit in a
+    scrolling box with a sticky header and striped rows.
+  - Apple Notes import joins a cell's lines with `<br>` and aligns columns.
 - Attachments: paste, drag and drop, or Note › Attach File… (⇧⌘A) stores the
   file and inserts its link on its own line. Pasted text that comes with a
   picture of itself (Numbers, Word) pastes as text. Images show as
@@ -254,8 +270,8 @@ sidebar and the note pane.
 4. **Sync** (done): iCloud through SyncEngine, the editor following changes
    made elsewhere, moving between roots. Tested on two Macs.
 5. **Rich content:** attachments and images (done: paste, drop, Attach
-   File, thumbnails, Quick Look, Apple Notes images and files), table
-   copy/paste, export to a folder of `.md` files, "back up now".
+   File, thumbnails, Quick Look, Apple Notes images and files), tables
+   (done: editing, copy/paste, CSV, Preview), export to a folder of `.md` files, "back up now".
 6. **iOS/iPadOS**
 
 ## Prerequisites
