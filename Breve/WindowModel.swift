@@ -52,6 +52,10 @@ final class WindowModel {
     private(set) var revealRequest: EditorReveal?
     /// Shows the Quick Open panel (⌘P).
     var isShowingQuickOpen = false
+    /// The commands the open command palette (⇧⌘P) lists; nil when it's closed.
+    var paletteCommands: [PaletteCommand]?
+    /// The command chosen in the palette, run once the palette has closed.
+    @ObservationIgnored var pendingPaletteCommand: PaletteCommand?
     /// Shows the Import from Apple Notes sheet.
     var isImportingFromNotes = false
     /// Shows the Restore Images from Apple Notes sheet.

@@ -90,11 +90,12 @@ struct QuickOpenView: View {
     }
 }
 
-/// The search field. An `NSTextField`, because its field editor handles ↑ and ↓ itself
+/// The search field (also used by the command palette). An `NSTextField`, because its field editor handles ↑ and ↓ itself
 /// (moving the cursor to the start or end) before SwiftUI's key handlers see them; the
 /// delegate gets those commands first and turns them into moving through the results.
-private struct QuickOpenField: NSViewRepresentable {
+struct QuickOpenField: NSViewRepresentable {
     @Binding var text: String
+    var placeholder = String(localized: "Open Note")
     var onMove: (Int) -> Void
     var onSubmit: () -> Void
     var onCancel: () -> Void
@@ -107,7 +108,7 @@ private struct QuickOpenField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .preferredFont(forTextStyle: .title3)
-        field.placeholderString = String(localized: "Open Note")
+        field.placeholderString = placeholder
         field.delegate = context.coordinator
         field.cell?.isScrollable = true
         field.cell?.wraps = false
@@ -240,7 +241,7 @@ final class QuickOpenTableController: NSObject, NSTableViewDataSource, NSTableVi
 
 /// Draws the selection in the accent colour even though the table isn't first responder
 /// (keyboard focus stays in the search field).
-private final class EmphasizedRowView: NSTableRowView {
+final class EmphasizedRowView: NSTableRowView {
     override var isEmphasized: Bool {
         get { true }
         set {}

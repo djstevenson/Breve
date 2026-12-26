@@ -262,7 +262,14 @@ sidebar and the note pane.
   with no query, the most recently edited notes. A sheet with an
   `NSTextField` (↑/↓, Return, Esc via the field editor's commands) over an
   `NSTableView` that owns the selection; double-click opens. ⌘P replaces
-  Print. Command palette (⇧⌘P) deferred until after sync.
+  Print.
+- **Command palette** (⇧⌘P, File › Command Palette…): the same panel as
+  Quick Open, listing every enabled command from the real menu bar (read
+  when it opens, so it's always in step with the menus), with its menu path
+  and shortcut. Fuzzy matching on the title, then on the menu path ("tab
+  ins"); recently run commands first. The chosen item runs through
+  `NSMenu.performActionForItem(at:)` after the panel closes, so it acts on
+  the window. Ranking is in BreveCore (`CommandPalette.swift`).
 - **Open in New Tab/Window** using native macOS window tabs; no custom tabs
 - Keep selection and navigation state out of the views, so a three-column
   layout (separate note list) can be added later without a rewrite
@@ -275,8 +282,7 @@ sidebar and the note pane.
 2b. **Search and import** (done): exact and regex search, Import from Apple
    Notes
 3. **Organization** (done): tags (inspector, Tags mode), multi-select,
-   revision history, Quick Open. The command palette is deferred until
-   after sync.
+   revision history, Quick Open, command palette (added after milestone 5).
 4. **Sync** (done): iCloud through SyncEngine, the editor following changes
    made elsewhere, moving between roots. Tested on two Macs.
 5. **Rich content** (done): attachments and images (paste, drop, Attach
