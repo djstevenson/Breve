@@ -86,6 +86,13 @@ actor FakeSyncServer {
   func putBlob(_ data: Data, sha256: String) { blobs[sha256] = data }
 
   func setPurgedThroughSeq(_ seq: Int64) { purgedThroughSeq = seq }
+
+  /// Forgets a tombstone, as `purge-tombstones` does after 180 days.
+  func purge(_ id: UUID) {
+    guard let record = records[id], record.deleted else { return }
+    records[id] = nil
+    purgedThroughSeq = max(purgedThroughSeq, record.seq!)
+  }
 }
 
 struct FakeDevice: SyncTransport {

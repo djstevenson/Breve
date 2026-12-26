@@ -76,13 +76,87 @@ public actor ServerSyncEngine {
   }
 
   private func cycle() async throws -> SyncSummary {
+    var summary = SyncSummary()
     if try await database.read(SyncState.cursor) == nil {
-      try await database.write { db in try SyncState.setCursor(0, db) }
+      summary = try await takeSnapshot(isFirstSync: true)
     }
-    var summary = try await push()
-    summary = summary + (try await pull())
+    summary = summary + (try await push())
+    do {
+      summary = summary + (try await pull())
+    } catch SyncTransportError.gone {
+      // This Mac was away so long that the server has purged deletions it never saw.
+      summary = summary + (try await takeSnapshot(isFirstSync: false))
+      summary = summary + (try await push())
+    }
     summary = summary + (try await downloadAttachments())
     return summary
+  }
+
+  // MARK: Snapshot
+
+  /// Fetches every live record and merges it with this Mac's data, then continues from the
+  /// snapshot's `resumeSeq`.
+  ///
+  /// - Records with changes waiting in the outbox are skipped: the push that follows settles
+  ///   them, as with a pull.
+  /// - Otherwise the server's version is written. On the first sync, a local note whose text
+  ///   differs is kept first as a "(conflict)" revision, which is then uploaded too.
+  /// - Records only on this Mac are queued for upload if they've never been synced. If they
+  ///   have (after a 410), they were deleted elsewhere, so they're deleted here.
+  func takeSnapshot(isFirstSync: Bool) async throws -> SyncSummary {
+    var records: [SyncRecord] = []
+    var page: String?
+    var resumeSeq: Int64 = 0
+    repeat {
+      let response = try await transport.snapshot(page: page, limit: SyncAPI.defaultPageSize)
+      records += response.records
+      page = response.nextPage
+      resumeSeq = response.resumeSeq
+    } while page != nil
+    let (snapshot, cursor, deviceName) = (records, resumeSeq, deviceName)
+
+    return try await database.write { db in
+      try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
+      let queued = Set(try OutboxEntry.select(\.id).fetchAll(db))
+      let now = SyncAPI.normalized(Date())
+      var summary = SyncSummary()
+      var keptTexts: [NoteRevision] = []
+      try OutboxTriggers.applying(db) {
+        for record in snapshot where !queued.contains(record.id) {
+          if isFirstSync, case .note(let theirs) = record.payload,
+            let mine = try Note.find(record.id).fetchOne(db), !mine.body.isEmpty, mine.body != theirs.body
+          {
+            keptTexts.append(NoteRevision(id: UUID(), noteID: mine.id, body: mine.body, createdAt: now, deviceName: "\(deviceName) (conflict)"))
+          }
+          try RecordMapping.apply(record, db: db)
+          try self.remember(seq: record.seq, for: record, db: db)
+          summary.pulled += 1
+        }
+
+        // What this Mac has that the server doesn't.
+        let onServer = Set(snapshot.map(\.id))
+        let synced = Set(try RecordSeq.select(\.id).fetchAll(db))
+        for (table, kind) in OutboxTriggers.tables {
+          let ids = try UUID.fetchAll(db, sql: #"SELECT "id" FROM "\#(table)""#)
+          for id in ids where !onServer.contains(id) && !queued.contains(id) {
+            if synced.contains(id) {
+              try RecordMapping.apply(.tombstone(kind: kind, id: id, changedAt: now), db: db)
+              try RecordSeq.find(id).delete().execute(db)
+            } else {
+              try OutboxEntry.insert {
+                OutboxEntry(id: id, kind: kind.rawValue, changedAt: Int64((now.timeIntervalSince1970 * 1000).rounded()))
+              }
+              .execute(db)
+            }
+          }
+        }
+        try RecordMapping.repairReferences(db)
+        try SyncState.setCursor(cursor, db)
+      }
+      // Outside `applying`, so the kept texts are queued and uploaded.
+      for revision in keptTexts { try NoteRevision.insert { revision }.execute(db) }
+      return summary
+    }
   }
 
   // MARK: Push
