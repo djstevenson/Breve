@@ -47,6 +47,8 @@ public enum SyncAPI {
   public static let maximumPageSize = 5000
   /// The most records in one push.
   public static let maximumPushSize = 1000
+  /// The largest blob the server accepts, the same as the app's attachment limit (50 MB).
+  public static let maximumBlobSize = 50 * 1024 * 1024
   /// How long the server keeps tombstones. A device further behind gets 410 Gone and takes a
   /// fresh snapshot.
   public static let tombstoneRetentionDays = 180

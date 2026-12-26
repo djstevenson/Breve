@@ -88,8 +88,8 @@ Request and response bodies are JSON, gzip-compressed.
 | `GET /v1/changes?after=<seq>&limit=<n>` | Pull. Returns records with `seq > after`, in `seq` order: `{ records, next, hasMore }`. `limit` defaults to 1000 and is at most 5000. |
 | `GET /v1/snapshot?limit=<n>&page=<token>` | First sync. Every live record (no tombstones), parents first (folders, tags, notes, noteTags, revisions, attachments), paged, plus the `seq` to continue from with `/changes`. `page` is the opaque `nextPage` token from the previous page (absent on the first); `nextPage` is null on the last. Records changed during the snapshot may or may not appear in it, but the pull from `resumeSeq` always delivers them. |
 | `POST /v1/changes` | Push a batch (up to 1000) of `{ record, baseSeq }`. Returns one result per record (see Conflicts). The whole batch is applied in one transaction. |
-| `PUT /v1/blobs/{sha256}` | Upload attachment bytes. The server checks the hash. Repeating an upload is harmless. |
-| `HEAD /v1/blobs/{sha256}` | Ask whether the server has a blob, to skip uploading it again. |
+| `PUT /v1/blobs/{sha256}` | Upload attachment bytes (at most 50 MB, `SyncAPI.maximumBlobSize`). The server checks the hash (400 if it doesn't match) and answers 204. Repeating an upload is harmless. |
+| `HEAD /v1/blobs/{sha256}` | Ask whether the server has a blob, to skip uploading it again: 200 with its Content-Length, or 404. |
 | `GET /v1/blobs/{sha256}` | Download attachment bytes. |
 | `GET /v1/events` (WebSocket) | The server sends `{"type":"changed","seq":N}` after each accepted push, and pings every 30 s. The app pulls when it receives a message and whenever it reconnects. |
 
@@ -157,8 +157,10 @@ Request and response bodies are JSON, gzip-compressed.
   parallel, after the text records, so notes appear quickly.
 
 ## Deletions and tombstones
-- **Tombstones are kept for a long time** (for example 180 days).
-- **A device that's further behind** than that gets `410 Gone` from `/changes`, and does a fresh
+- **Tombstones are kept for 180 days** after the server stored them. `breve-server
+  purge-tombstones` (run daily by cron or a systemd timer) deletes older ones and records the
+  highest seq it deleted as the purge point.
+- **A device whose cursor is below the purge point** gets `410 Gone` from `/changes`, and does a fresh
   `/snapshot`. Its outbox is kept and pushed afterwards.
 - **No two-step folder delete is needed.** It existed only because of CloudKit, so
   `isPendingDeletion` can be retired once iCloud sync is gone.
@@ -189,6 +191,5 @@ Request and response bodies are JSON, gzip-compressed.
    Let's Encrypt, or Tailscale only. With Tailscale the server isn't reachable from the
    internet at all; Tailscale gives it a name and an HTTPS certificate, and every device needs
    the Tailscale app. Tokens are still used either way.
-2. How long to keep tombstones: 180 days?
-3. Should the server keep a full history of every record (an audit log), on top of note
+2. Should the server keep a full history of every record (an audit log), on top of note
    revisions? It's cheap, and handy for debugging sync.

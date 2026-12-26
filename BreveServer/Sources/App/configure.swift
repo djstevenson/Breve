@@ -41,6 +41,7 @@ public func configure(_ app: Application) async throws {
   }
   try FileManager.default.createDirectory(at: blobDirectory, withIntermediateDirectories: true)
   app.blobs = BlobStore(directory: blobDirectory)
+  app.events = EventHub()
 
   // MARK: HTTP
   // Use the shared coders everywhere, so dates have exact milliseconds (see BreveSyncAPI).
@@ -56,6 +57,7 @@ public func configure(_ app: Application) async throws {
 
   // MARK: Commands
   app.asyncCommands.use(DevicesCommand(), as: "devices")
+  app.asyncCommands.use(PurgeTombstonesCommand(), as: "purge-tombstones")
 
   try routes(app)
 }
@@ -68,4 +70,6 @@ func routes(_ app: Application) throws {
     .grouped(DeviceAuthenticator(), Device.guardMiddleware(throwing: Abort(.unauthorized, reason: "Unknown or revoked device token.")))
   try v1.register(collection: InfoController())
   try v1.register(collection: ChangesController())
+  try v1.register(collection: BlobController())
+  try v1.register(collection: EventsController())
 }

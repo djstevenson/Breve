@@ -37,7 +37,7 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Own sync server (in progress, branch feature/sync-server): design in
   SYNC-API.md. Shared wire types in BreveSyncAPI (Foundation only, must
   build on Linux; never imports BreveCore/SQLiteData/GRDB/CloudKit/Vapor);
-  the Vapor + Postgres server will be BreveServer. Both use local path
+  the Vapor + Postgres server is BreveServer. Both use local path
   dependencies.
 
 ## Working rules
@@ -53,16 +53,22 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - BreveServer (in BreveServer/): `docker compose up -d db` (Postgres 18 on
   localhost:5433, databases breve and breve_test), then `swift test`, or
   `swift run breve-server migrate --yes`, `swift run breve-server devices
-  add "Name"` (prints the token once), `swift run breve-server serve`.
-  Tests wipe breve_test and run serialized.
+  add "Name"` (prints the token once), `swift run breve-server serve`,
+  `swift run breve-server purge-tombstones`. Tests wipe breve_test and run
+  serialized. Linux: `docker compose --profile server build server` (image
+  from BreveServer/Dockerfile, context = repo root); Linux tests from the
+  repo root: `docker run --rm --network breveserver_default -v "$PWD":/repo
+  -w /repo/BreveServer -e DATABASE_URL='postgres://breve:breve@db:5432/breve_test?sslmode=disable'
+  swift:6.4.4-resolute swift test --scratch-path /tmp/build`.
 - Done: core, Mac UI, exact/regex search, Apple Notes import, tags
   (inspector + Tags sidebar), multi-select, revision history, Quick Open,
   iCloud sync (milestone 4, tested on two Macs), attachments (milestone 5a,
   including Apple Notes images and files), two-step folder delete, Trash
   view (30-day auto-delete), tables (editing, copy/paste, CSV; JS tests:
   `npm test` in EditorWeb), export to Markdown files, Back Up Now (so
-  milestone 5 is done), command palette (⇧⌘P). Next: discuss our own sync
-  backend (Vapor) vs. iOS.
+  milestone 5 is done), command palette (⇧⌘P), sync server
+  (BreveSyncAPI + BreveServer, step 2 of SYNC-API.md's build order, on
+  feature/sync-server). Next: step 3, the sync engine in BreveCore.
 - Sync can only be tested by hand on two Macs; the second Mac builds from
   a clone of this repo.
 - Each feature goes on its own branch (feature/…); the user merges to main

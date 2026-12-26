@@ -22,7 +22,11 @@ struct ChangesController: RouteCollection {
   @Sendable
   func push(request: Request) async throws -> PushResponse {
     let body = try request.content.decode(PushRequest.self)
-    let (results, _) = try await store(request).push(body.changes, from: try request.device)
+    let (results, latestSeq) = try await store(request).push(body.changes, from: try request.device)
+    // The transaction has committed, so the changes are there to pull: tell every device.
+    if let latestSeq {
+      await request.application.events.broadcast(.changed(seq: latestSeq))
+    }
     return PushResponse(results: results)
   }
 

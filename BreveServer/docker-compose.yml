@@ -1,4 +1,5 @@
 # Development and test database for BreveServer. Start it with `docker compose up -d db`.
+# The server itself (the Linux image) is optional: `docker compose --profile server up -d`.
 # Two databases: "breve" for running the server, "breve_test" for `swift test` (wiped by
 # each test). Published on localhost:5433, so it can't clash with another Postgres on 5432.
 services:
@@ -20,5 +21,21 @@ services:
       timeout: 3s
       retries: 15
 
+  server:
+    profiles: [server]
+    build:
+      context: ..
+      dockerfile: BreveServer/Dockerfile
+    environment:
+      DATABASE_URL: postgres://breve:breve@db:5432/breve?sslmode=disable
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - breve-blobs:/data/blobs
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   breve-db:
+  breve-blobs:
