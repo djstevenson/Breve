@@ -305,7 +305,6 @@ final class WindowModel {
                 try databases[note.store].write { db in try Note.putBack(note.id, db: db) }
             }
         }
-        if notes.contains(where: { $0.store == .iCloud }) { SyncSoon.send() }
     }
 
     /// Deletes trashed notes for good (others are left alone). Runs off the main thread, as
@@ -320,7 +319,6 @@ final class WindowModel {
                     _ = try await databases[store].write { db in try Note.deleteFromTrash(ids, db: db) }
                 }
             }
-            if notes.contains(where: { $0.store == .iCloud }) { SyncSoon.send() }
         }
     }
 
@@ -335,10 +333,9 @@ final class WindowModel {
             return !isTrashed
         }
         Task {
-            let deleted = await withErrorReporting {
-                try await databases[store].write { db in try Note.emptyTrash(db: db) }
-            } ?? 0
-            if store == .iCloud, deleted > 0 { SyncSoon.send() }
+            await withErrorReporting {
+                _ = try await databases[store].write { db in try Note.emptyTrash(db: db) }
+            }
         }
     }
 

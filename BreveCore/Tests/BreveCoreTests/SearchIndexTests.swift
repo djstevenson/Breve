@@ -61,3 +61,25 @@ import Testing
     #expect(try database.read { db in try counts(db) } == [0, 0, 0])
   }
 }
+
+@Suite struct SyncObservationTests {
+  /// Counts the transactions that changed a synced table.
+  final class Counter: @unchecked Sendable {
+    var value = 0
+  }
+
+  @Test func reportsChangesToSyncedTablesOnly() throws {
+    let database = try makeDatabase()
+    let counter = Counter()
+    let observer = BreveSync.observeChanges(in: database) { counter.value += 1 }
+    defer { observer.cancel() }
+
+    let note = try database.write { db in try Note.create(in: nil, body: "# One", db: db) }
+    _ = try database.write { db in try Folder.create(named: "Work", in: nil, db: db) }
+    try database.write { db in try Note.move(note.id, to: nil, db: db) }
+    #expect(counter.value == 3)
+    // The search indexes aren't synced: changing only them sends nothing.
+    try database.write { db in try #sql(#"DELETE FROM "noteTrigrams""#).execute(db) }
+    #expect(counter.value == 3)
+  }
+}

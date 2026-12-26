@@ -7,9 +7,12 @@ import SwiftUI
 /// Clicking it syncs now.
 struct SyncStatusView: View {
     @Dependency(\.breveSyncEngine) private var syncEngine
+    @Dependency(\.breveDatabases) private var databases
     @State private var account: CKAccountStatus?
     @State private var lastSynced: Date?
     @State private var error: String?
+    /// While syncing: how much is left to send, or how many notes have arrived.
+    @State private var progress: String?
 
     var body: some View {
         Button {
@@ -44,6 +47,11 @@ struct SyncStatusView: View {
                 await refreshAccount()
             }
         }
+        .task(id: isSyncing) {
+            progress = nil
+            guard isSyncing else { return }
+            await followProgress()
+        }
         .onChange(of: isSyncing) { _, syncing in
             // A new sync replaces the result of the last Sync Now.
             if syncing { error = nil } else { lastSynced = .now }
@@ -72,7 +80,7 @@ struct SyncStatusView: View {
     }
 
     private var detail: String? {
-        guard !isSyncing else { return nil }
+        guard !isSyncing else { return progress }
         if let error { return error }
         guard unavailableReason == nil, let lastSynced else { return nil }
         return String(localized: "Last synced \(lastSynced.formatted(date: .omitted, time: .shortened))")
@@ -87,6 +95,31 @@ struct SyncStatusView: View {
         case .temporarilyUnavailable: String(localized: "temporarily unavailable")
         case .couldNotDetermine: String(localized: "status unknown")
         @unknown default: String(localized: "status unknown")
+        }
+    }
+
+    /// Updates `progress` every second until cancelled (when syncing stops). A first sync can
+    /// take a while: uploads count down the records never sent; downloads count the notes
+    /// that have arrived since this sync began. CloudKit doesn't say how many are coming.
+    private func followProgress() async {
+        let synced = databases.synced
+        let counts = { () async -> (notes: Int, unsent: Int?)? in
+            try? await synced.read { db in
+                (try Note.all.fetchCount(db), try? BreveSync.unsentRecordCount(db: db))
+            }
+        }
+        let startNotes = await counts()?.notes ?? 0
+        while !Task.isCancelled {
+            if let now = await counts() {
+                if let unsent = now.unsent, unsent > 0 {
+                    progress = String(localized: "Uploading… \(unsent.formatted()) left")
+                } else if now.notes > startNotes {
+                    progress = String(localized: "Downloading… \((now.notes - startNotes).formatted()) notes so far")
+                } else {
+                    progress = nil
+                }
+            }
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 
