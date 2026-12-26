@@ -13,6 +13,8 @@ public let serverVersion = "0.1.0"
 /// directory):
 /// - `DATABASE_URL`: e.g. `postgres://breve:breve@localhost:5433/breve?sslmode=disable`.
 ///   Defaults to the docker-compose database: `breve`, or `breve_test` when testing.
+/// - `BLOB_DIRECTORY`: where attachment bytes are kept. Defaults to `./blobs` (a fresh
+///   temporary directory when testing).
 public func configure(_ app: Application) async throws {
   // MARK: Database
   let defaultDatabase = app.environment == .testing ? "breve_test" : "breve"
@@ -27,6 +29,18 @@ public func configure(_ app: Application) async throws {
   app.migrations.add(CreateServerState())
   app.migrations.add(CreateDevices())
   app.migrations.add(CreateRecordTables())
+
+  // MARK: Blobs
+  let blobDirectory: URL
+  if let path = Environment.get("BLOB_DIRECTORY") {
+    blobDirectory = URL(filePath: path, directoryHint: .isDirectory)
+  } else if app.environment == .testing {
+    blobDirectory = URL.temporaryDirectory.appending(path: "breve-blobs-\(UUID().uuidString)", directoryHint: .isDirectory)
+  } else {
+    blobDirectory = URL(filePath: app.directory.workingDirectory, directoryHint: .isDirectory).appending(path: "blobs", directoryHint: .isDirectory)
+  }
+  try FileManager.default.createDirectory(at: blobDirectory, withIntermediateDirectories: true)
+  app.blobs = BlobStore(directory: blobDirectory)
 
   // MARK: HTTP
   // Use the shared coders everywhere, so dates have exact milliseconds (see BreveSyncAPI).
@@ -53,4 +67,5 @@ func routes(_ app: Application) throws {
     // refuses requests where nobody logged in.
     .grouped(DeviceAuthenticator(), Device.guardMiddleware(throwing: Abort(.unauthorized, reason: "Unknown or revoked device token.")))
   try v1.register(collection: InfoController())
+  try v1.register(collection: ChangesController())
 }

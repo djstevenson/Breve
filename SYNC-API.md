@@ -86,15 +86,17 @@ Request and response bodies are JSON, gzip-compressed.
 | --- | --- |
 | `GET /v1/info` | Server and API version, the current highest `seq`, and this device's name. The app checks this when it connects. |
 | `GET /v1/changes?after=<seq>&limit=<n>` | Pull. Returns records with `seq > after`, in `seq` order: `{ records, next, hasMore }`. `limit` defaults to 1000 and is at most 5000. |
-| `GET /v1/snapshot?limit=<n>&page=<token>` | First sync. Every live record (no tombstones), parents first (folders, tags, notes, noteTags, revisions, attachments), paged, plus the `seq` to continue from with `/changes`. |
+| `GET /v1/snapshot?limit=<n>&page=<token>` | First sync. Every live record (no tombstones), parents first (folders, tags, notes, noteTags, revisions, attachments), paged, plus the `seq` to continue from with `/changes`. `page` is the opaque `nextPage` token from the previous page (absent on the first); `nextPage` is null on the last. Records changed during the snapshot may or may not appear in it, but the pull from `resumeSeq` always delivers them. |
 | `POST /v1/changes` | Push a batch (up to 1000) of `{ record, baseSeq }`. Returns one result per record (see Conflicts). The whole batch is applied in one transaction. |
 | `PUT /v1/blobs/{sha256}` | Upload attachment bytes. The server checks the hash. Repeating an upload is harmless. |
 | `HEAD /v1/blobs/{sha256}` | Ask whether the server has a blob, to skip uploading it again. |
 | `GET /v1/blobs/{sha256}` | Download attachment bytes. |
 | `GET /v1/events` (WebSocket) | The server sends `{"type":"changed","seq":N}` after each accepted push, and pings every 30 s. The app pulls when it receives a message and whenever it reconnects. |
 
-- **Errors** use the HTTP status (401 for a revoked or unknown token, 409 for a conflict on a
-  whole request, 426 for an API version that's too old) plus a JSON body: `{ "reason": "…" }`.
+- **Errors** use the HTTP status (400 for a bad snapshot page token, 401 for a revoked or
+  unknown token, 409 for a conflict on a whole request, 410 for a pull from before the
+  tombstone purge point, 413 for a push of more than 1000 records, 426 for an API version
+  that's too old) plus a JSON body: `{ "reason": "…" }`.
 - **Device admin** is not part of the HTTP API. It's a server command:
 
   ```
