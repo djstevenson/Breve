@@ -118,13 +118,15 @@ enum RecordMapping {
 
   /// After applying a pull: references that still point nowhere (the parent was deleted on
   /// another device, or hasn't been pushed yet) are repaired the way the app already treats
-  /// them. A note whose folder is missing moves to the top level; a revision, tag link or
+  /// them. A note whose folder is missing (or waiting to be deleted here, so hidden) moves to
+  /// the top level; a revision, tag link or
   /// attachment whose note is missing is dropped. (A folder whose parent is missing already
   /// shows at the top level, and `parentID` isn't a foreign key.)
   static func repairReferences(_ db: Database) throws {
     try db.execute(sql: """
       UPDATE "notes" SET "folderID" = NULL
-        WHERE "folderID" IS NOT NULL AND "folderID" NOT IN (SELECT "id" FROM "folders");
+        WHERE "folderID" IS NOT NULL
+          AND "folderID" NOT IN (SELECT "id" FROM "folders" WHERE NOT "isPendingDeletion");
       DELETE FROM "noteRevisions" WHERE "noteID" NOT IN (SELECT "id" FROM "notes");
       DELETE FROM "noteTags"
         WHERE "noteID" NOT IN (SELECT "id" FROM "notes") OR "tagID" NOT IN (SELECT "id" FROM "tags");

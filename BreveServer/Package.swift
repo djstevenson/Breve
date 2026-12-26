@@ -11,7 +11,9 @@ let package = Package(
     .macOS(.v26)
   ],
   products: [
-    .executable(name: "breve-server", targets: ["breve-server"])
+    .executable(name: "breve-server", targets: ["breve-server"]),
+    // For SyncIntegration's end-to-end tests, which run the server in-process.
+    .library(name: "App", targets: ["App"]),
   ],
   dependencies: [
     .package(path: "../BreveSyncAPI"),

@@ -177,12 +177,40 @@ Request and response bodies are JSON, gzip-compressed.
   created_at, last_seen_at and revoked_at.
 - **Backups:** a nightly `pg_dump`, plus copying the blobs directory.
 
+## The client (BreveCore `ServerSync/`)
+- **`ServerSyncEngine`** runs one cycle per `sync()`: on the first sync it takes the snapshot,
+  then it pushes, pulls, and downloads attachment bytes. A `sync()` made during a cycle
+  causes one more cycle.
+- **The outbox triggers** are installed only when the engine starts (server mode). While the
+  engine writes what it pulled, they're switched off (`temp.syncApplying`).
+  - Each change records the time in milliseconds (the record's `changedAt`) and bumps a
+    `version`, so a change made while a push is on its way stays queued.
+  - The outbox holds only the ID. The record is read from its table when it's pushed: a
+    missing row, or a folder pending deletion, goes as a tombstone.
+- **First sync merges:**
+  - **On both:** the server's version wins. If a local note's text differed, it's kept first
+    as a "<device> (conflict)" revision, which is uploaded.
+  - **Only on this Mac:** queued and uploaded. With an empty server, that's everything.
+  - **Edits made after the engine started** are ordinary outbox changes, so newest wins.
+- **After a 410** the engine takes the snapshot again and keeps the outbox. Records it had
+  synced before but that aren't in the snapshot were deleted elsewhere, so they're deleted
+  here.
+- **Repairs after a pull** also move a note to the top level when its folder is waiting to be
+  deleted on this Mac (it would otherwise be hidden).
+- **Errors:** a rejected `invalid` record stays in the outbox with its reason and isn't sent
+  again until it changes. A `missingBlob` rejection is retried on the next sync.
+- **Tests:**
+  - BreveCore's tests use an in-memory fake server.
+  - `SyncIntegration/` runs the real server in-process, with two in-memory Macs talking to it
+    over HTTP.
+
 ## Moving off iCloud (later plan, not part of the API)
 - A setting chooses the sync mode: iCloud or Breve Server.
 - To switch:
   1. Make a backup.
   2. One Mac uploads everything (a push of the whole store).
-  3. The other Macs clear their sync state and take the snapshot.
+  3. The other Macs switch over too. Their first sync merges with the snapshot (see "The
+     client").
   4. Turn CloudKit sync off.
 - Until the server has proved itself, iCloud stays available.
 
