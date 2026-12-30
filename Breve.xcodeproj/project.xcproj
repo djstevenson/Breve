@@ -17,8 +17,21 @@
     },
   ],
   "files": [
-    { "kind": "folder", "path": "Breve", "target-membership": [ "Breve" ] },
     {
+      "kind": "folder",
+      "path": "Breve",
+      "target-membership": [
+        "Breve",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "Breve",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
@@ -56,7 +69,9 @@
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readwrite",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Breve/Info.plist",
         "INFOPLIST_KEY_NSAppleEventsUsageDescription": "Breve reads your notes from Apple Notes when you import them. It never changes or deletes anything in Notes.",
+        "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "Breve connects to a Breve sync server on your local network, if you choose one in Settings.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",

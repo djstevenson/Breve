@@ -60,6 +60,13 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   repo root: `docker run --rm --network breveserver_default -v "$PWD":/repo
   -w /repo/BreveServer -e DATABASE_URL='postgres://breve:breve@db:5432/breve_test?sslmode=disable'
   swift:6.4.4-resolute swift test --scratch-path /tmp/build`.
+- Two-Mac test of the Breve server over the LAN: in BreveServer/,
+  `BREVE_SERVER_BIND=0.0.0.0 docker compose --profile server up -d --build`,
+  then `docker compose --profile server run --rm server devices add "Name"`
+  per Mac. In Breve › Settings › Sync choose Breve Server, enter
+  `http://localhost:8080` (this Mac) or `http://<this Mac>.local:8080` (the
+  other), paste the token, Test Connection, Apply, Relaunch. Plain http is
+  allowed only for local addresses (NSAllowsLocalNetworking).
 - Sync end-to-end (real server in-process + BreveCore's ServerSyncEngine on
   two in-memory Macs): `swift test --package-path SyncIntegration` with the
   db container up. Shares breve_test, so don't run it alongside BreveServer's
@@ -72,8 +79,10 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   `npm test` in EditorWeb), export to Markdown files, Back Up Now (so
   milestone 5 is done), command palette (⇧⌘P); on feature/sync-server:
   sync server (BreveSyncAPI + BreveServer) and the client sync engine
-  (BreveCore ServerSync/, not yet used by the app). Next: step 4, the app's
-  settings, Keychain token, WebSocket and choosing iCloud vs server.
+  (BreveCore ServerSync/) and the app side (Settings › Sync chooses iCloud,
+  Breve Server or Off, applied on relaunch; token in the Keychain;
+  WebSocket; sidebar status). Next: test on two Macs over the LAN, then
+  step 5 (deploy to the Linode).
 - Sync can only be tested by hand on two Macs; the second Mac builds from
   a clone of this repo.
 - Each feature goes on its own branch (feature/…); the user merges to main

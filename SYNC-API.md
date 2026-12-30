@@ -204,14 +204,16 @@ Request and response bodies are JSON, gzip-compressed.
   - `SyncIntegration/` runs the real server in-process, with two in-memory Macs talking to it
     over HTTP.
 
-## Moving off iCloud (later plan, not part of the API)
-- A setting chooses the sync mode: iCloud or Breve Server.
+## Moving off iCloud (not part of the API)
+- Breve › Settings › Sync chooses the sync mode: iCloud, Breve Server or Off. It takes effect
+  when Breve relaunches. Switching to the server backs up synced.sqlite before the first
+  sync; going back to iCloud backs it up and forgets the server sync state (iCloud picks up
+  where it stopped, so changes made meanwhile reach iCloud only when those notes are edited).
 - To switch:
-  1. Make a backup.
-  2. One Mac uploads everything (a push of the whole store).
-  3. The other Macs switch over too. Their first sync merges with the snapshot (see "The
+  1. One Mac switches first; its first sync uploads everything (the server is empty).
+  2. The other Macs switch too. Their first sync merges with the snapshot (see "The
      client").
-  4. Turn CloudKit sync off.
+  3. CloudKit sync is off on any Mac not set to iCloud (no engine is created).
 - Until the server has proved itself, iCloud stays available.
 
 ## Open questions

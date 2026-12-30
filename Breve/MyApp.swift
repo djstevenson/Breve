@@ -22,6 +22,9 @@ import SwiftUI
             InspectorCommands()
             TableCommands()
         }
+        Settings {
+            SettingsView()
+        }
     }
 }
 

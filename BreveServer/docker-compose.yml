@@ -29,7 +29,9 @@ services:
     environment:
       DATABASE_URL: postgres://breve:breve@db:5432/breve?sslmode=disable
     ports:
-      - "127.0.0.1:8080:8080"
+      # Only this Mac by default. To test from another Mac on the network:
+      #   BREVE_SERVER_BIND=0.0.0.0 docker compose --profile server up -d
+      - "${BREVE_SERVER_BIND:-127.0.0.1}:8080:8080"
     volumes:
       - breve-blobs:/data/blobs
     depends_on:
