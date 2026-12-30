@@ -159,6 +159,11 @@ public actor ServerSyncEngine {
     }
   }
 
+  /// Local changes waiting to be pushed.
+  public func pendingCount() async throws -> Int {
+    try await database.read { db in try OutboxEntry.all.fetchCount(db) }
+  }
+
   // MARK: Push
 
   /// Pushes the outbox, parents first, in batches the server accepts.
