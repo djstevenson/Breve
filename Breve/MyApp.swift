@@ -10,6 +10,9 @@ import SwiftUI
             // If the databases can't be opened there's nothing useful the app can do.
             try! $0.bootstrapDatabase(syncMode: AppSync.mode)
         }
+        // Before any window exists: the sidebar's status line reads `ServerSync.shared`,
+        // which SwiftUI doesn't observe.
+        ServerSync.startIfNeeded()
     }
 
     var body: some Scene {
@@ -34,7 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @Dependency(\.breveSyncEngine) private var syncEngine
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        ServerSync.startIfNeeded()
         // The sync engine learns of changes made on other Macs from CloudKit's silent push
         // notifications, which only arrive once the app has registered with APNs.
         guard syncEngine != nil else { return }
