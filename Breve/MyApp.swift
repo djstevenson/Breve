@@ -8,7 +8,7 @@ import SwiftUI
     init() {
         prepareDependencies {
             // If the databases can't be opened there's nothing useful the app can do.
-            try! $0.bootstrapDatabase()
+            try! $0.bootstrapDatabase(syncMode: AppSync.mode)
         }
     }
 
@@ -25,11 +25,13 @@ import SwiftUI
     }
 }
 
-/// Keeps iCloud notes current while Breve is running.
+/// Keeps synced notes current while Breve is running: through iCloud, or the Breve server
+/// (`ServerSync`), whichever Settings chose.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @Dependency(\.breveSyncEngine) private var syncEngine
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ServerSync.startIfNeeded()
         // The sync engine learns of changes made on other Macs from CloudKit's silent push
         // notifications, which only arrive once the app has registered with APNs.
         guard syncEngine != nil else { return }
@@ -47,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         polling = nil
         Task {
             try? await syncEngine?.fetchChanges()
+            await ServerSync.shared?.sync()
             FolderPurge.purgeAll()
         }
     }
@@ -201,10 +204,16 @@ struct BreveCommands: Commands {
             Divider()
             Button("Sync Now") {
                 Task {
+                    if let server = ServerSync.shared {
+                        // Errors show in the sidebar's sync status.
+                        await server.sync()
+                        return
+                    }
                     @Dependency(\.breveSyncEngine) var syncEngine
                     await withErrorReporting { try await syncEngine?.syncChanges() }
                 }
             }
+            .disabled(AppSync.mode == .off)
             .keyboardShortcut("r", modifiers: [.command, .option])
         }
         CommandGroup(after: .textEditing) {

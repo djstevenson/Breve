@@ -3,9 +3,98 @@ import CloudKit
 import SQLiteData
 import SwiftUI
 
-/// The bottom of the sidebar: whether iCloud notes are syncing, up to date, or can't sync.
-/// Clicking it syncs now.
+/// The bottom of the sidebar: whether synced notes are syncing, up to date, or can't sync,
+/// for whichever sync this run of Breve uses. Clicking it syncs now.
 struct SyncStatusView: View {
+    var body: some View {
+        switch AppSync.mode {
+        case .iCloud:
+            ICloudSyncStatusView()
+        case .server:
+            if let server = ServerSync.shared {
+                ServerSyncStatusView(sync: server)
+            } else {
+                StatusLine(
+                    icon: Image(systemName: "exclamationmark.arrow.triangle.2.circlepath"),
+                    title: String(localized: "Server sync isn't set up"),
+                    detail: ServerSync.setupProblem
+                )
+            }
+        case .off:
+            StatusLine(icon: Image(systemName: "icloud.slash"), title: String(localized: "Sync is off"), detail: nil)
+        }
+    }
+}
+
+/// The status line's layout, shared by every mode.
+struct StatusLine<Icon: View>: View {
+    let icon: Icon
+    let title: String
+    let detail: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            icon
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                if let detail {
+                    Text(detail)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+}
+
+/// Sync with the Breve server: syncing, up to date, changes waiting, or the last error.
+struct ServerSyncStatusView: View {
+    let sync: ServerSync
+
+    var body: some View {
+        Button {
+            Task { await sync.sync() }
+        } label: {
+            StatusLine(icon: icon, title: title, detail: detail)
+        }
+        .buttonStyle(.plain)
+        .help("Sync with the Breve server now")
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if sync.isSyncing {
+            ProgressView().controlSize(.mini)
+        } else if sync.lastError != nil {
+            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+        } else {
+            Image(systemName: "checkmark.circle")
+        }
+    }
+
+    private var title: String {
+        if sync.isSyncing { return String(localized: "Syncing…") }
+        if sync.lastError != nil { return String(localized: "Couldn't sync") }
+        if sync.pending > 0 { return String(localized: "\(sync.pending) changes waiting") }
+        return String(localized: "Up to date")
+    }
+
+    private var detail: String? {
+        if sync.isSyncing { return nil }
+        if let error = sync.lastError { return error }
+        guard let lastSynced = sync.lastSynced else { return nil }
+        return String(localized: "Last synced \(lastSynced.formatted(date: .omitted, time: .shortened))")
+    }
+}
+
+/// Sync through iCloud.
+struct ICloudSyncStatusView: View {
     @Dependency(\.breveSyncEngine) private var syncEngine
     @Dependency(\.breveDatabases) private var databases
     @State private var account: CKAccountStatus?
