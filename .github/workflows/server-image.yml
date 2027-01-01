@@ -15,6 +15,7 @@ on:
       - feature/sync-server
     paths:
       - BreveServer/**
+      - "!BreveServer/deploy/**"
       - BreveSyncAPI/**
       - .github/workflows/server-image.yml
   workflow_dispatch:
