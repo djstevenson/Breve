@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs pull-backups.sh daily at 09:00 on the Mac (or at the next wake, if it was asleep).
+  Install (replaces HOME-DIR with your home folder):
+    cp pull-backups.sh ~/bin/breve-pull-backups.sh && chmod 755 ~/bin/breve-pull-backups.sh
+    sed "s|HOME-DIR|$HOME|g" com.ytfc.breve.pull-backups.plist > ~/Library/LaunchAgents/com.ytfc.breve.pull-backups.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ytfc.breve.pull-backups.plist
+  Run now: launchctl kickstart gui/$(id -u)/com.ytfc.breve.pull-backups
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ytfc.breve.pull-backups</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>HOME-DIR/bin/breve-pull-backups.sh</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>HOME-DIR/Library/Logs/breve-pull-backups.log</string>
+    <key>StandardErrorPath</key>
+    <string>HOME-DIR/Library/Logs/breve-pull-backups.log</string>
+</dict>
+</plist>

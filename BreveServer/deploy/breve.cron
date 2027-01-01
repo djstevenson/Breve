@@ -2,7 +2,7 @@
 # (files in /etc/cron.d name the user to run as; they must not be group- or world-writable).
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# Nightly backup to /srv/breve/backups and Linode Object Storage, 03:30.
+# Nightly database dump to /srv/breve/backups/db, 03:30 (a Mac pulls it with rsync).
 30 3 * * * root /srv/breve/backup.sh >> /var/log/breve-backup.log 2>&1
 
 # Monthly: delete tombstones older than 180 days (SYNC-API.md), 04:15 on the 1st.

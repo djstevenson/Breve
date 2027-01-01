@@ -13,6 +13,7 @@
 | `docker-compose.yml` | `/srv/breve/docker-compose.yml` |
 | `env.example` | `/srv/breve/.env` (root only, `chmod 600`) |
 | `backup.sh` | `/srv/breve/backup.sh` (`chmod 700`) |
+| `pull-backups.sh`, `com.ytfc.breve.pull-backups.plist` | on the Mac that keeps the backups |
 | `breve.cron` | `/etc/cron.d/breve` |
 | `nginx/breve.ytfc.com.conf` | `/etc/nginx/sites-available/breve.ytfc.com` |
 
@@ -26,25 +27,28 @@ Copy the files over with `scp`, or clone the repo on the Linode.
   ```
   sudo apt install docker.io docker-compose-v2
   ```
-- **rclone,** for the backups:
-  ```
-  sudo apt install rclone
-  ```
 - **Port 8080 is free:** `ss -ltn | grep ':8080 '` prints nothing.
 
 ## 2. /srv/breve
-1. Create the folders:
+1. Create a `breve` group with the same ID as the server image's user, and add the account
+   the Mac logs in with. Members can read the attachments and the dumps, so the Mac's rsync
+   doesn't need root:
+   ```
+   sudo groupadd --gid 10001 breve
+   sudo usermod -aG breve <your account>      # takes effect at its next login
+   ```
+2. Create the folders:
    ```
    sudo install -d -m 755 /srv/breve
-   sudo install -d -o 10001 -g 10001 -m 750 /srv/breve/blobs   # the image's breve user
-   sudo install -d -m 700 /srv/breve/backups
+   sudo install -d -o 10001 -g breve -m 750 /srv/breve/blobs   # the image's breve user
+   sudo install -d -g breve -m 750 /srv/breve/backups /srv/breve/backups/db
    ```
    Docker creates `postgres/` itself, and the `postgres` image gives it to its own user.
-2. Copy `docker-compose.yml` and `backup.sh` into `/srv/breve`. Make the script executable:
+3. Copy `docker-compose.yml` and `backup.sh` into `/srv/breve`. Make the script executable:
    ```
    sudo chmod 700 /srv/breve/backup.sh
    ```
-3. Create the settings file:
+4. Create the settings file:
    ```
    sudo cp env.example /srv/breve/.env && sudo chmod 600 /srv/breve/.env
    openssl rand -hex 24           # the database password
@@ -89,31 +93,42 @@ This prints the token **once**. On that Mac:
 The other commands are `devices list` and `devices revoke <id>`. Revoke a lost Mac's device
 straight away.
 
-## 6. Backups to Object Storage
-1. In Linode Cloud Manager, create a **private** bucket, for example `breve-backups`. Note its
-   region's endpoint, for example `gb-lon-1.linodeobjects.com`.
-2. Create an access key with read/write access to **that bucket only**.
-3. Set up rclone as root. Start the line with a space, so the secret stays out of the shell
-   history:
-   ```
-    sudo rclone config create linode s3 provider=Other \
-      endpoint=<region>.linodeobjects.com acl=private no_check_bucket=true \
-      access_key_id=<key> secret_access_key=<secret>
-   sudo rclone lsd linode:breve-backups      # should list nothing, with no error
-   ```
-4. Install the schedule:
+## 6. Backups
+**On the Linode,** a nightly dump of the database goes to `/srv/breve/backups/db`, keeping
+14 days. The attachments in `/srv/breve/blobs` are already plain files, so they need no
+dump.
+
+**On a Mac,** a daily `rsync` pulls both folders, and Time Machine and Carbon Copy Cloner
+take it from there.
+
+1. Install the schedule on the Linode:
    ```
    sudo cp breve.cron /etc/cron.d/breve
    ```
-   - **Backup:** nightly at 03:30. It dumps the database (14 days kept on the Linode, 30 in the
-     bucket) and copies the attachments.
+   - **Backup:** nightly at 03:30.
    - **Tombstone purge:** monthly.
-5. Run the backup once by hand, then check the log and the bucket:
+2. Run the backup once by hand and check it:
    ```
    sudo /srv/breve/backup.sh
-   sudo rclone ls linode:breve-backups
+   ls -l /srv/breve/backups/db
    ```
-   - **Logs:** `/var/log/breve-backup.log` and `/var/log/breve-purge.log`.
+   The logs are `/var/log/breve-backup.log` and `/var/log/breve-purge.log`.
+3. On the Mac, run a pull by hand once, to confirm that SSH and the group permissions work:
+   ```
+   BREVE_BACKUP_HOST=<ssh host> bash pull-backups.sh
+   ```
+   It copies into `~/Backups/Breve Server` (`db/` and `blobs/`). It never deletes anything
+   there, so a damaged server can't take the Mac's copies with it. If the newest dump is more
+   than two days old, it shows a notification.
+4. Schedule the pull daily at 09:00, or at the next wake if the Mac was asleep. Use the
+   install lines at the top of `com.ytfc.breve.pull-backups.plist`.
+   - **SSH host:** if it isn't `breve.ytfc.com`, add
+     `<key>EnvironmentVariables</key><dict><key>BREVE_BACKUP_HOST</key><string>…</string></dict>`
+     to the plist.
+   - **SSH key:** the job can't type a passphrase. If your key has one, add
+     `UseKeychain yes` and `AddKeysToAgent yes` to `~/.ssh/config`, so it's read from the
+     Keychain.
+   - **Log:** `~/Library/Logs/breve-pull-backups.log`.
 
 ## 7. Updating
 A push to `main` (for now, to `feature/sync-server`) that changes the server builds a new
@@ -141,9 +156,10 @@ This also picks up Postgres 18.x updates. After `feature/sync-server` is merged,
    ```
    cd /srv/breve && sudo docker compose stop server
    ```
-2. If the dumps on the Linode are gone, fetch them from the bucket:
+2. If the dumps on the Linode are gone, copy one back from the Mac:
    ```
-   sudo rclone copy linode:breve-backups/db /srv/breve/backups/db
+   rsync -a "$HOME/Backups/Breve Server/db/breve-<stamp>.dump" <ssh host>:/tmp/   # on the Mac
+   sudo mv /tmp/breve-<stamp>.dump /srv/breve/backups/db/                          # on the Linode
    ```
 3. Recreate the database from a dump:
    ```
@@ -160,10 +176,12 @@ This also picks up Postgres 18.x updates. After `feature/sync-server` is merged,
    ```
    This step matters. Without it, a Mac whose cursor is ahead of the restored database would
    silently skip the changes that reuse those seqs.
-4. Restore the attachments:
+4. If attachments are missing, copy them back from the Mac, then give them back to the
+   server's user:
    ```
-   sudo rclone copy linode:breve-backups/blobs /srv/breve/blobs
-   sudo chown -R 10001:10001 /srv/breve/blobs
+   rsync -a "$HOME/Backups/Breve Server/blobs/" <ssh host>:/tmp/breve-blobs/     # on the Mac
+   sudo rsync -a /tmp/breve-blobs/ /srv/breve/blobs/                             # on the Linode
+   sudo chown -R 10001:breve /srv/breve/blobs
    ```
 5. Start the server again:
    ```
