@@ -34,7 +34,7 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
 - Full plan: PLAN.md
 - Models, storage and search go in a local package, BreveCore,
   with no UI code
-- Own sync server (in progress, branch feature/sync-server): design in
+- Own sync server (merged to main; being deployed): design in
   SYNC-API.md. Shared wire types in BreveSyncAPI (Foundation only, must
   build on Linux; never imports BreveCore/SQLiteData/GRDB/CloudKit/Vapor);
   the Vapor + Postgres server is BreveServer. Both use local path
@@ -82,12 +82,13 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   including Apple Notes images and files), two-step folder delete, Trash
   view (30-day auto-delete), tables (editing, copy/paste, CSV; JS tests:
   `npm test` in EditorWeb), export to Markdown files, Back Up Now (so
-  milestone 5 is done), command palette (⇧⌘P); on feature/sync-server:
-  sync server (BreveSyncAPI + BreveServer) and the client sync engine
-  (BreveCore ServerSync/) and the app side (Settings › Sync chooses iCloud,
-  Breve Server or Off, applied on relaunch; token in the Keychain;
-  WebSocket; sidebar status). Next: test on two Macs over the LAN, then
-  step 5 (deploy to the Linode).
+  milestone 5 is done), command palette (⇧⌘P), sync server
+  (BreveSyncAPI + BreveServer) and the client sync engine (BreveCore
+  ServerSync/) and the app side (Settings › Sync chooses iCloud, Breve
+  Server or Off, applied on relaunch; token in the Keychain; WebSocket;
+  sidebar status). A Mac's sync state is tied to the server's serverID, so
+  a new or wiped server means a fresh first-sync merge. Next: deploy to the
+  Linode (BreveServer/deploy/DEPLOY.md), then test on two Macs.
 - Sync can only be tested by hand on two Macs; the second Mac builds from
   a clone of this repo.
 - Each feature goes on its own branch (feature/…); the user merges to main

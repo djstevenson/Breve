@@ -2,17 +2,13 @@
 # publishes it to GitHub's container registry as ghcr.io/djstevenson/breve-server.
 #
 # Runs when a push to main changes the server, the shared wire types, or this file; or by hand
-# (Actions › Server image › Run workflow). Tags: `latest` (main only), `sha-<commit>`, and the
-# branch name. The Linode runs `docker compose pull && docker compose up -d` to update.
+# (Actions › Server image › Run workflow). Tags: `latest`, `sha-<commit>` and `main`. The Linode runs `docker compose pull && docker compose up -d` to update.
 name: Server image
 
 on:
   push:
     branches:
       - main
-      # Until the sync server is merged, so it can be deployed from its branch. Remove after
-      # merging.
-      - feature/sync-server
     paths:
       - BreveServer/**
       - "!BreveServer/deploy/**"

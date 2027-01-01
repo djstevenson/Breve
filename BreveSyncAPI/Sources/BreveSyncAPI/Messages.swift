@@ -6,15 +6,21 @@ import Foundation
 public struct InfoResponse: Codable, Hashable, Sendable {
   public var apiVersion: Int
   public var serverVersion: String
+  /// This server's identity: made when its database is created, and kept through backups
+  /// and restores. If it isn't the one a Mac last synced with (a different server, or this
+  /// one set up afresh), the Mac's cursor and seqs mean nothing here, so it starts again with
+  /// a first-sync merge.
+  public var serverID: UUID
   /// The highest seq the server has assigned.
   public var latestSeq: Int64
   /// The device the request's token belongs to.
   public var deviceID: UUID
   public var deviceName: String
 
-  public init(apiVersion: Int = SyncAPI.version, serverVersion: String, latestSeq: Int64, deviceID: UUID, deviceName: String) {
+  public init(apiVersion: Int = SyncAPI.version, serverVersion: String, serverID: UUID, latestSeq: Int64, deviceID: UUID, deviceName: String) {
     self.apiVersion = apiVersion
     self.serverVersion = serverVersion
+    self.serverID = serverID
     self.latestSeq = latestSeq
     self.deviceID = deviceID
     self.deviceName = deviceName

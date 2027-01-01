@@ -46,7 +46,8 @@ Our own sync server, replacing iCloud for `synced.sqlite`.
   - `deleted` (Bool): a tombstone. A deleted record keeps its `id`, `seq` and `changedAt` and
     drops its fields.
   - `deviceID`: which device made the change. The server sets it from the token.
-- **The cursor** is simply the highest `seq` a device has applied.
+- **The cursor** is simply the highest `seq` a device has applied. It only means something
+  on the server it came from: see `serverID` below.
 
 In Swift these types live in the `BreveSyncAPI` package (`SyncRecord`, `PushResult`,
 `SyncAPI.makeEncoder()`, and so on). A record is a `Codable` struct whose payload is an enum
@@ -84,7 +85,7 @@ Request and response bodies are JSON, gzip-compressed.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /v1/info` | Server and API version, the current highest `seq`, and this device's name. The app checks this when it connects. |
+| `GET /v1/info` | Server and API version, the server's `serverID`, the current highest `seq`, and this device's name. The `serverID` is random, made when the server's database is created and kept through a `pg_dump` restore; a database made afresh gets a new one. The app checks it at the start of every sync cycle. |
 | `GET /v1/changes?after=<seq>&limit=<n>` | Pull. Returns records with `seq > after`, in `seq` order: `{ records, next, hasMore }`. `limit` defaults to 1000 and is at most 5000. |
 | `GET /v1/snapshot?limit=<n>&page=<token>` | First sync. Every live record (no tombstones), parents first (folders, tags, notes, noteTags, revisions, attachments), paged, plus the `seq` to continue from with `/changes`. `page` is the opaque `nextPage` token from the previous page (absent on the first); `nextPage` is null on the last. Records changed during the snapshot may or may not appear in it, but the pull from `resumeSeq` always delivers them. |
 | `POST /v1/changes` | Push a batch (up to 1000) of `{ record, baseSeq }`. Returns one result per record (see Conflicts). The whole batch is applied in one transaction. |
@@ -192,6 +193,17 @@ Request and response bodies are JSON, gzip-compressed.
     as a "<device> (conflict)" revision, which is uploaded.
   - **Only on this Mac:** queued and uploaded. With an empty server, that's everything.
   - **Edits made after the engine started** are ordinary outbox changes, so newest wins.
+- **Each cycle starts by checking `serverID`** (`GET /v1/info`). If it isn't the one this
+  Mac's sync state belongs to, the state means nothing here. That happens when the Mac
+  switched to another server, when this server's database was made afresh, or when the state
+  is from before servers had IDs. The engine then:
+  - backs up synced.sqlite (`synced-before-server-change`);
+  - forgets the cursor, the remembered seqs and the pending attachments;
+  - clears any rejections in the outbox;
+  - does a first-sync merge.
+
+  Without this, the Mac would ask only for changes after a seq the server may never have
+  reached, and would never upload what it already has.
 - **After a 410** the engine takes the snapshot again and keeps the outbox. Records it had
   synced before but that aren't in the snapshot were deleted elsewhere, so they're deleted
   here.

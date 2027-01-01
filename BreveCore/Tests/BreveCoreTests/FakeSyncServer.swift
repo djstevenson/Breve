@@ -6,6 +6,8 @@ import Foundation
 /// An in-memory sync server with the same rules as BreveServer's `RecordStore`: one global
 /// seq, newest `changedAt` wins, and a note's losing text is kept as a "(conflict)" revision.
 actor FakeSyncServer {
+  /// This server's identity (`InfoResponse.serverID`).
+  nonisolated let id = UUID()
   private(set) var records: [UUID: SyncRecord] = [:]
   private var writers: [UUID: String] = [:]
   private(set) var seq: Int64 = 0
@@ -100,7 +102,7 @@ struct FakeDevice: SyncTransport {
   let name: String
 
   func info() async throws -> InfoResponse {
-    InfoResponse(serverVersion: "fake", latestSeq: await server.seq, deviceID: UUID(), deviceName: name)
+    InfoResponse(serverVersion: "fake", serverID: server.id, latestSeq: await server.seq, deviceID: UUID(), deviceName: name)
   }
 
   func pull(after: Int64, limit: Int) async throws -> ChangesResponse { try await server.pull(after: after, limit: limit) }

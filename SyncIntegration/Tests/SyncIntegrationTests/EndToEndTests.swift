@@ -33,7 +33,15 @@ struct Mac {
 /// whatever `existing` writes before sync starts (notes it had before switching to the server).
 typealias MakeMac = (_ name: String, _ existing: (@Sendable (Database) throws -> Void)?) async throws -> Mac
 
-func withServer(_ test: (_ makeMac: MakeMac) async throws -> Void) async throws {
+/// Makes the server's database afresh (as if `/srv/breve/postgres` were wiped and migrated
+/// again), keeping the devices so their tokens still work.
+typealias ResetServer = () async throws -> Void
+
+func withServer(_ test: (_ makeMac: @escaping MakeMac) async throws -> Void) async throws {
+  try await withServer { makeMac, _ in try await test(makeMac) }
+}
+
+func withServer(_ test: (_ makeMac: @escaping MakeMac, _ resetServer: @escaping ResetServer) async throws -> Void) async throws {
   try await withApp(configure: { app in
     try await configure(app)
     try await app.autoRevert()
@@ -42,21 +50,35 @@ func withServer(_ test: (_ makeMac: MakeMac) async throws -> Void) async throws 
     try await app.server.start(address: .hostname("127.0.0.1", port: 0))
     let port = try #require(app.http.server.shared.localAddress?.port)
     let url = try #require(URL(string: "http://127.0.0.1:\(port)"))
+    let devices = Devices()
     var result: Result<Void, any Error> = .success(())
     do {
-      try await test { name, existing in
+      try await test({ name, existing in
         let (_, token) = try await DeviceAdmin.add(named: name, on: app.db)
+        await devices.add(name, token)
         let database = try openBreveDatabase(at: nil)
         if let existing { try await database.write(existing) }
         let transport = HTTPSyncTransport(baseURL: url, token: token, session: URLSession(configuration: .ephemeral))
         return Mac(name: name, database: database, engine: try ServerSyncEngine(database: database, transport: transport, deviceName: name))
-      }
+      }, {
+        try await app.autoRevert()
+        try await app.autoMigrate()
+        for (name, token) in await devices.all {
+          try await App.Device(name: name, tokenHash: DeviceToken.hash(token)).create(on: app.db)
+        }
+      })
     } catch {
       result = .failure(error)
     }
     await app.server.shutdown()
     try result.get()
   }
+}
+
+/// The devices registered so far, with their tokens.
+actor Devices {
+  private(set) var all: [(String, String)] = []
+  func add(_ name: String, _ token: String) { all.append((name, token)) }
 }
 
 func tick() async throws { try await Task.sleep(for: .milliseconds(5)) }
@@ -185,6 +207,34 @@ func tick() async throws { try await Task.sleep(for: .milliseconds(5)) }
         #expect(revisions.map(\.deviceName) == ["Mac B (conflict)"])
       }
       #expect(try await a.note(fromB) != nil)
+    }
+  }
+
+  @Test func aServerMadeAfreshGetsEverythingBack() async throws {
+    try await withServer { makeMac, resetServer in
+      let a = try await makeMac("Mac A", nil)
+      let b = try await makeMac("Mac B", nil)
+      let note = try await a.write { db in try BreveCore.Note.create(in: nil, body: "# Tea", db: db) }
+      try await a.sync()
+      try await b.sync()
+      for _ in 0..<3 {
+        try await a.write { db in try BreveCore.Note.updateBody(note.id, to: "# Tea \(UUID())", db: db) }
+        try await a.sync()
+      }
+      try await b.sync()
+
+      // The server loses everything; both Macs' cursors are now ahead of it.
+      try await resetServer()
+      try await b.write { db in try BreveCore.Note.updateBody(note.id, to: "# Tea from B", db: db) }
+      try await b.sync()
+      try await a.sync()
+      #expect(try await a.note(note.id)?.body == "# Tea from B")
+
+      // And new changes still travel both ways.
+      let second = try await a.write { db in try BreveCore.Note.create(in: nil, body: "# Coffee", db: db) }
+      try await a.sync()
+      try await b.sync()
+      #expect(try await b.note(second.id)?.body == "# Coffee")
     }
   }
 }

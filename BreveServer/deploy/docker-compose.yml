@@ -35,7 +35,7 @@ services:
         max-file: "3"
 
   server:
-    # feature-sync-server until that branch is merged, then latest (built from main).
+    # latest (the newest build from main), or sha-<commit>, from .env.
     image: ghcr.io/djstevenson/breve-server:${BREVE_TAG:-latest}
     environment:
       DATABASE_URL: postgres://breve:${POSTGRES_PASSWORD}@db:5432/breve?sslmode=disable
