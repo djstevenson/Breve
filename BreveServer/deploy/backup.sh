@@ -22,13 +22,15 @@ KEEP_LOCAL_DAYS=14
 KEEP_REMOTE_DAYS=30
 
 echo "== $(date -u +%FT%TZ) backup starting"
+cd "$BREVE_DIR"   # for docker compose
 
 mkdir -p "$DUMPS"
 stamp=$(date -u +%Y-%m-%dT%H%MZ)
 dump="$DUMPS/breve-$stamp.dump"
-# Peer authentication as the postgres user: no password needed. Write to a temporary name
-# first, so a failed dump never looks like a good one.
-runuser -u postgres -- pg_dump --format=custom breve > "$dump.partial"
+# pg_dump runs inside the db container, where local connections need no password. Write to
+# a temporary name first, so a failed dump never looks like a good one.
+docker compose exec -T db \
+  pg_dump --username breve --format=custom breve > "$dump.partial"
 mv "$dump.partial" "$dump"
 chmod 600 "$dump"
 echo "dumped $(du -h "$dump" | cut -f1) to $dump"

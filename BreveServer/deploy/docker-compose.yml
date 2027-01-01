@@ -1,34 +1,55 @@
-# The Breve server on the Linode: just the server container. Postgres runs natively on the
-# host and Nginx (also native) is the way in. Lives in /srv/breve with its .env beside it;
-# see DEPLOY.md.
+# The Breve server on the Linode: the server and its Postgres, both in Docker. Nginx (native)
+# is the way in. Lives in /srv/breve with its .env beside it; see DEPLOY.md.
 #
-#   docker compose pull && docker compose up -d      # update to the newest image
+#   docker compose pull && docker compose up -d      # update to the newest images
 #   docker compose run --rm server migrate --yes      # after an update with new migrations
 #   docker compose run --rm server devices add "Name" # prints the token once
 #   docker compose logs -f server
+#
+# BREVE_TAG and POSTGRES_PASSWORD come from .env (readable only by root).
 name: breve
 
 services:
-  server:
-    # BREVE_TAG comes from .env: `feature-sync-server` until that branch is merged, then
-    # `latest` (built from main).
-    image: ghcr.io/djstevenson/breve-server:${BREVE_TAG:-latest}
-    # Host networking: "localhost" in DATABASE_URL is the host's Postgres, and the server
-    # listens on the host's 127.0.0.1:8080, reachable only through Nginx. No ports are
-    # published, so Docker adds no firewall rules.
-    network_mode: host
-    command: ["serve", "--env", "production", "--hostname", "127.0.0.1", "--port", "8080"]
-    # DATABASE_URL (with the password) is in .env, readable only by root.
-    env_file: .env
+  db:
+    # Minor updates (18.x) arrive with `docker compose pull`; a major upgrade needs a dump and
+    # restore (DEPLOY.md).
+    image: postgres:18
     environment:
-      # One line per request (RequestLogMiddleware); production otherwise logs only notices.
-      LOG_LEVEL: info
+      POSTGRES_USER: breve
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: breve
     volumes:
-      # Owned by UID 10001, the image's breve user.
-      - ./blobs:/data/blobs
+      # Postgres 18 keeps its data under /var/lib/postgresql/18/…; mount the parent.
+      - ./postgres:/var/lib/postgresql
+    # No ports: only the server, on this compose network, can reach it.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U breve -d breve"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped
-    logging:
+    logging: &logging
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
+  server:
+    # feature-sync-server until that branch is merged, then latest (built from main).
+    image: ghcr.io/djstevenson/breve-server:${BREVE_TAG:-latest}
+    environment:
+      DATABASE_URL: postgres://breve:${POSTGRES_PASSWORD}@db:5432/breve?sslmode=disable
+      # One line per request (RequestLogMiddleware); production otherwise logs only notices.
+      LOG_LEVEL: info
+    ports:
+      # Only this machine (Nginx). Bound to localhost, so Docker's firewall rules don't open
+      # it to the internet.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # Owned by UID 10001, the image's breve user.
+      - ./blobs:/data/blobs
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *logging

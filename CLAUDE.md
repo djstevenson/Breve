@@ -62,8 +62,8 @@ Markdown notes app. Mac only for now; iOS and iPadOS later.
   swift:6.4.4-resolute swift test --scratch-path /tmp/build`.
 - Deploying BreveServer: GitHub Actions (.github/workflows/server-image.yml) builds the
   amd64 image to ghcr.io/djstevenson/breve-server on pushes that touch the server; the
-  Linode runs it with host networking beside its native Postgres 18 and Nginx
-  (breve.ytfc.com). Files and steps: BreveServer/deploy/ (DEPLOY.md). Workflow changes
+  Linode (Ubuntu 26.04) runs it and postgres:18 with docker compose in /srv/breve, behind
+  its native Nginx (breve.ytfc.com). Files and steps: BreveServer/deploy/ (DEPLOY.md). Workflow changes
   can't be pushed from Xcode's agent (no SSH key, no `workflow` scope): the user pushes.
 - Two-Mac test of the Breve server over the LAN: in BreveServer/,
   `BREVE_SERVER_BIND=0.0.0.0 docker compose --profile server up -d --build`,
