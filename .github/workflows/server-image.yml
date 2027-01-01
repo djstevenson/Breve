@@ -71,9 +71,16 @@ jobs:
           provenance: false
           sbom: false
 
-      # Keep the newest 10 images; older ones are deleted.
-      - uses: actions/delete-package-versions@v5
-        with:
-          package-name: breve-server
-          package-type: container
-          min-versions-to-keep: 10
+      # Keep the newest 10 images; older ones are deleted. (The API pages its results, so
+      # gather every page before sorting by age.)
+      - name: Delete old images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSIONS: /users/${{ github.repository_owner }}/packages/container/breve-server/versions
+        run: |
+          gh api --paginate --slurp "$VERSIONS" \
+            | jq -r 'add | sort_by(.created_at) | reverse | .[10:] | .[].id' \
+            | while read -r id; do
+                echo "Deleting version $id"
+                gh api --method DELETE "$VERSIONS/$id"
+              done
