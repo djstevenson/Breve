@@ -25,9 +25,14 @@ public enum BreveSync {
 
   /// Saves `synced-before-sync-<timestamp>.sqlite` unless one already exists.
   static func backUpBeforeFirstSync(_ database: any DatabaseWriter, to directory: URL) throws {
+    try backUpOnce(database, named: firstSyncBackupName, to: directory)
+  }
+
+  /// Saves `<name>-<timestamp>.sqlite` unless one already exists.
+  static func backUpOnce(_ database: any DatabaseWriter, named name: String, to directory: URL) throws {
     let existing = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
-    guard !existing.contains(where: { $0.hasPrefix(firstSyncBackupName + "-") }) else { return }
-    try Backup.copy(of: database, named: firstSyncBackupName, to: directory)
+    guard !existing.contains(where: { $0.hasPrefix(name + "-") }) else { return }
+    try Backup.copy(of: database, named: name, to: directory)
   }
 
   static let firstSyncBackupName = "synced-before-sync"
@@ -88,6 +93,26 @@ final class AccountChangeBackup: SyncEngineDelegate {
     @unknown default:
       break
     }
+  }
+}
+
+extension BreveSync {
+  /// Calls `onChange` after each transaction that may have changed `syncOutbox`: a local change
+  /// waiting to be pushed to the Breve server, or a push clearing it.
+  ///
+  /// GRDB counts any write to a synced table as possibly changing the outbox (the outbox
+  /// triggers could fire), so this also fires after applying pulled changes. Check
+  /// `ServerSyncEngine.pendingCount()` before pushing, or each sync would start another.
+  public static func observeOutbox(
+    in database: any DatabaseWriter,
+    onChange: @escaping @Sendable () -> Void
+  ) -> AnyDatabaseCancellable {
+    DatabaseRegionObservation(tracking: SQLRequest<Row>(sql: #"SELECT * FROM "syncOutbox""#))
+      .start(in: database) { error in
+        reportIssue(error)
+      } onChange: { _ in
+        onChange()
+      }
   }
 }
 

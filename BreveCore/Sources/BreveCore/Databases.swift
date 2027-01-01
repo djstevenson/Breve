@@ -26,6 +26,11 @@ public struct BreveDatabases: Sendable {
     }
   }
 
+  /// Where the live app keeps its databases: `Application Support/Breve`.
+  public static var liveDirectory: URL {
+    URL.applicationSupportDirectory.appending(path: "Breve", directoryHint: .isDirectory)
+  }
+
   /// Two migrated in-memory databases, for tests and previews.
   public static func inMemory() throws -> BreveDatabases {
     BreveDatabases(synced: try openBreveDatabase(at: nil), local: try openBreveDatabase(at: nil))
@@ -123,10 +128,13 @@ extension DependencyValues {
   ///
   /// Live: `Application Support/Breve/{synced,local}.sqlite`. Previews and tests: in memory.
   /// `defaultDatabase` is set to the synced database.
-  public mutating func bootstrapDatabase() throws {
+  ///
+  /// The iCloud sync engine is created only when `syncMode` is `.iCloud`; the app starts the
+  /// Breve server's engine itself (it needs the server address and token).
+  public mutating func bootstrapDatabase(syncMode: SyncMode = .iCloud) throws {
     let databases: BreveDatabases
     if context == .live {
-      let directory = URL.applicationSupportDirectory.appending(path: "Breve", directoryHint: .isDirectory)
+      let directory = BreveDatabases.liveDirectory
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       databases = BreveDatabases(
         synced: try openBreveDatabase(
@@ -142,8 +150,12 @@ extension DependencyValues {
     breveDatabases = databases
     defaultDatabase = databases.synced
     if context == .live {
+      let backups = BreveDatabases.liveDirectory.appending(path: "Backups", directoryHint: .isDirectory)
+      withErrorReporting { try ServerSyncEngine.prepare(for: syncMode, database: databases.synced, backupDirectory: backups) }
+    }
+    if context == .live, syncMode == .iCloud {
       // If sync can't start, report it and carry on without sync rather than not launching.
-      let directory = URL.applicationSupportDirectory.appending(path: "Breve", directoryHint: .isDirectory)
+      let directory = BreveDatabases.liveDirectory
       let engine = withErrorReporting {
         try BreveSync.makeEngine(
           for: databases.synced,

@@ -44,10 +44,11 @@ extension SidebarItem {
 }
 
 extension StoreKind {
-    /// The sidebar section title for this store.
+    /// The sidebar section title for this store. The synced store is "iCloud" only while
+    /// iCloud is what syncs it.
     var title: LocalizedStringResource {
         switch self {
-        case .iCloud: "iCloud"
+        case .iCloud: AppSync.mode == .iCloud ? "iCloud" : "Synced"
         case .local: "On This Mac"
         }
     }

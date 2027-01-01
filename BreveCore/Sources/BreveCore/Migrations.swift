@@ -269,6 +269,56 @@ extension DatabaseMigrator {
       .execute(db)
     }
 
+    // Sync with our own server (ServerSync/). None of these tables sync: they record what this
+    // Mac has sent and seen. local.sqlite gets them too (the schema is shared) but never uses them.
+    migrator.registerMigration("Server sync state") { db in
+      // Records changed here and not yet accepted by the server, filled by the outbox triggers.
+      // `version` goes up with every change, so a change made during a push isn't lost.
+      try #sql(
+        """
+        CREATE TABLE "syncOutbox" (
+          "id" TEXT PRIMARY KEY NOT NULL,
+          "kind" TEXT NOT NULL,
+          "changedAt" INTEGER NOT NULL,
+          "version" INTEGER NOT NULL DEFAULT 1,
+          "rejection" TEXT
+        ) STRICT
+        """
+      )
+      .execute(db)
+      // The server's seq for each record as this Mac last saw it: the `baseSeq` of a push.
+      try #sql(
+        """
+        CREATE TABLE "syncSeqs" (
+          "id" TEXT PRIMARY KEY NOT NULL,
+          "seq" INTEGER NOT NULL
+        ) STRICT
+        """
+      )
+      .execute(db)
+      // Pulled attachment records waiting for their bytes (`record` is the record's JSON).
+      try #sql(
+        """
+        CREATE TABLE "syncPendingAttachments" (
+          "id" TEXT PRIMARY KEY NOT NULL,
+          "record" TEXT NOT NULL
+        ) STRICT
+        """
+      )
+      .execute(db)
+      // One row: the highest seq applied (`cursor`), nil before the first sync.
+      try #sql(
+        """
+        CREATE TABLE "syncState" (
+          "id" INTEGER PRIMARY KEY,
+          "cursor" INTEGER
+        ) STRICT
+        """
+      )
+      .execute(db)
+      try #sql(#"INSERT INTO "syncState" ("id") VALUES (1)"#).execute(db)
+    }
+
     return migrator
   }
 }

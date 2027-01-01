@@ -1,0 +1,7 @@
+# The build context is the repo root; only the two packages are needed.
+*
+!BreveSyncAPI
+!BreveServer
+**/.build
+**/.swiftpm
+BreveServer/.env
