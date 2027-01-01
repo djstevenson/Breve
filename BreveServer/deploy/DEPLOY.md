@@ -131,15 +131,13 @@ take it from there.
    - **Log:** `~/Library/Logs/breve-pull-backups.log`.
 
 ## 7. Updating
-A push to `main` (for now, to `feature/sync-server`) that changes the server builds a new
-image in about 12 minutes. Then:
+A push to `main` that changes the server builds a new image in about 12 minutes. Then:
 ```
 cd /srv/breve
 sudo docker compose pull && sudo docker compose up -d
 sudo docker compose run --rm server migrate --yes    # harmless if nothing's new
 ```
-This also picks up Postgres 18.x updates. After `feature/sync-server` is merged, set
-`BREVE_TAG=latest` in `.env`.
+This also picks up Postgres 18.x updates.
 
 **A major Postgres upgrade** (say 18 → 19) can't reuse the data folder:
 1. Run the backup, or take a dump by hand.

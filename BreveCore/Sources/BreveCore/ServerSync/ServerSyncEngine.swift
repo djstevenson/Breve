@@ -76,6 +76,7 @@ public actor ServerSyncEngine {
   }
 
   private func cycle() async throws -> SyncSummary {
+    try await checkServer()
     var summary = SyncSummary()
     if try await database.read(SyncState.cursor) == nil {
       summary = try await takeSnapshot(isFirstSync: true)
@@ -90,6 +91,38 @@ public actor ServerSyncEngine {
     }
     summary = summary + (try await downloadAttachments())
     return summary
+  }
+
+  // MARK: Server identity
+
+  /// Makes sure this Mac's sync state belongs to the server it's talking to. Checked every
+  /// cycle (one small request), so a server set up afresh while Breve is open is noticed too.
+  ///
+  /// If this Mac last synced with a different server, or with this one before its database
+  /// was made afresh, or before servers had IDs, its cursor and seqs mean nothing here: it
+  /// would ask for changes after a seq the server may never have reached, and never upload
+  /// what it already has. So, after a backup (`synced-before-server-change`), it forgets them
+  /// and this cycle starts with a first-sync merge. Local changes waiting in the outbox stay,
+  /// and are sent again even if the old server refused them.
+  func checkServer() async throws {
+    let serverID = try await transport.info().serverID
+    let (known, cursor) = try await database.read { db in (try SyncState.serverID(db), try SyncState.cursor(db)) }
+    guard known != serverID else { return }
+    if cursor != nil {
+      if FileManager.default.fileExists(atPath: database.path) {
+        let file = URL(filePath: database.path)
+        try Backup.copy(of: database, named: "synced-before-server-change", to: backupDirectory(for: file))
+      }
+      try await database.write { db in
+        try RecordSeq.delete().execute(db)
+        try PendingAttachment.delete().execute(db)
+        try db.execute(sql: #"UPDATE "syncOutbox" SET "rejection" = NULL"#)
+        try SyncState.setCursor(nil, db)
+        try SyncState.setServerID(serverID, db)
+      }
+    } else {
+      try await database.write { db in try SyncState.setServerID(serverID, db) }
+    }
   }
 
   // MARK: Snapshot

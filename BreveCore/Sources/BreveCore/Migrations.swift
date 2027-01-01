@@ -319,6 +319,11 @@ extension DatabaseMigrator {
       try #sql(#"INSERT INTO "syncState" ("id") VALUES (1)"#).execute(db)
     }
 
+    // Which server the sync state belongs to (`InfoResponse.serverID`).
+    migrator.registerMigration("Server sync identity") { db in
+      try #sql(#"ALTER TABLE "syncState" ADD COLUMN "serverID" TEXT"#).execute(db)
+    }
+
     return migrator
   }
 }

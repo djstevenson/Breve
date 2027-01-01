@@ -135,6 +135,7 @@ extension ServerSyncEngine {
         try RecordSeq.delete().execute(db)
         try PendingAttachment.delete().execute(db)
         try SyncState.setCursor(nil, db)
+        try SyncState.setServerID(nil, db)
       }
     case .off:
       break

@@ -43,12 +43,25 @@ nonisolated struct SyncState: Hashable, Identifiable, Sendable {
   let id: Int
   /// The highest seq applied; nil until the first sync has finished.
   var cursor: Int64?
+  /// The server that `cursor` and `syncSeqs` belong to (`InfoResponse.serverID`); nil before
+  /// the first sync, and for state from before servers had IDs.
+  var serverID: UUID?
+
+  // The row always exists (the "Server sync state" migration inserts it).
 
   static func cursor(_ db: Database) throws -> Int64? {
     try SyncState.find(1).fetchOne(db)?.cursor
   }
 
   static func setCursor(_ cursor: Int64?, _ db: Database) throws {
-    try SyncState.upsert { SyncState(id: 1, cursor: cursor) }.execute(db)
+    try SyncState.find(1).update { $0.cursor = #bind(cursor) }.execute(db)
+  }
+
+  static func serverID(_ db: Database) throws -> UUID? {
+    try SyncState.find(1).fetchOne(db)?.serverID
+  }
+
+  static func setServerID(_ serverID: UUID?, _ db: Database) throws {
+    try SyncState.find(1).update { $0.serverID = #bind(serverID) }.execute(db)
   }
 }

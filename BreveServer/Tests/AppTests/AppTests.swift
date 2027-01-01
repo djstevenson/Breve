@@ -51,6 +51,25 @@ extension ServerTests {
       }
     }
 
+    @Test func serverIDIsStableUntilTheDatabaseIsMadeAfresh() async throws {
+      try await withTestApp { app in
+        func serverID() async throws -> UUID {
+          let (_, token) = try await DeviceAdmin.add(named: "Work Mac", on: app.db)
+          var id: UUID?
+          try await app.testing().test(.GET, "/v1/info", headers: bearer(token)) { response in
+            id = try response.content.decode(InfoResponse.self).serverID
+          }
+          return try #require(id)
+        }
+        let first = try await serverID()
+        #expect(try await serverID() == first)
+
+        try await app.autoRevert()
+        try await app.autoMigrate()
+        #expect(try await serverID() != first)
+      }
+    }
+
     @Test func revokedDevicesAreRefused() async throws {
       try await withTestApp { app in
         let (device, token) = try await DeviceAdmin.add(named: "Old Mac", on: app.db)

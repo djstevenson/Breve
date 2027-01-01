@@ -35,11 +35,8 @@ final class ServerState: Model, @unchecked Sendable {
 
   @ID(custom: "id", generatedBy: .user) var id: Int?
   @Field(key: "purged_through_seq") var purgedThroughSeq: Int64
+  /// This server's identity (`AddServerID`).
+  @Field(key: "server_id") var serverID: UUID
 
   init() {}
-
-  init(purgedThroughSeq: Int64) {
-    self.id = 1
-    self.purgedThroughSeq = purgedThroughSeq
-  }
 }

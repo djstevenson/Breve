@@ -29,6 +29,7 @@ public func configure(_ app: Application) async throws {
   app.migrations.add(CreateServerState())
   app.migrations.add(CreateDevices())
   app.migrations.add(CreateRecordTables())
+  app.migrations.add(AddServerID())
 
   // MARK: Blobs
   let blobDirectory: URL

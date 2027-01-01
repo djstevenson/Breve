@@ -14,8 +14,12 @@ struct InfoController: RouteCollection {
   @Sendable
   func info(request: Request) async throws -> InfoResponse {
     let device = try request.device
+    guard let state = try await ServerState.find(1, on: request.db) else {
+      throw Abort(.internalServerError, reason: "The server's state is missing; run migrate.")
+    }
     return InfoResponse(
       serverVersion: serverVersion,
+      serverID: state.serverID,
       latestSeq: try await ChangeSequence.latest(on: request.db as! any SQLDatabase),
       deviceID: try device.requireID(),
       deviceName: device.name

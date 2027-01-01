@@ -131,7 +131,7 @@ func json<T: Encodable>(_ value: T) throws -> String {
     #expect(try roundTrip(changes) == changes)
     let snapshot = SnapshotResponse(records: samples, nextPage: "abc", resumeSeq: 99)
     #expect(try roundTrip(snapshot) == snapshot)
-    let info = InfoResponse(serverVersion: "0.1", latestSeq: 99, deviceID: noteID, deviceName: "Work Mac")
+    let info = InfoResponse(serverVersion: "0.1", serverID: UUID(), latestSeq: 99, deviceID: noteID, deviceName: "Work Mac")
     #expect(try roundTrip(info) == info)
   }
 

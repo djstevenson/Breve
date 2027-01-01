@@ -24,11 +24,26 @@ struct CreateServerState: AsyncMigration {
       // Tombstones up to this seq have been purged; pulls from before it get 410 Gone.
       .field("purged_through_seq", .int64, .required, .sql(.default(0)))
       .create()
-    try await ServerState(purgedThroughSeq: 0).create(on: database)
+    // Raw SQL, not the model: the model has columns that later migrations add.
+    try await (database as! any SQLDatabase).raw("INSERT INTO server_state (id, purged_through_seq) VALUES (1, 0)").run()
   }
 
   func revert(on database: any Database) async throws {
     try await database.schema(ServerState.schema).delete()
+  }
+}
+
+/// The server's identity (`InfoResponse.serverID`): random, made once when the database is
+/// created. A pg_dump restore keeps it; a fresh database gets a new one, which tells Macs
+/// that their cursors no longer mean anything.
+struct AddServerID: AsyncMigration {
+  func prepare(on database: any Database) async throws {
+    try await (database as! any SQLDatabase)
+      .raw("ALTER TABLE server_state ADD COLUMN server_id uuid NOT NULL DEFAULT gen_random_uuid()").run()
+  }
+
+  func revert(on database: any Database) async throws {
+    try await (database as! any SQLDatabase).raw("ALTER TABLE server_state DROP COLUMN server_id").run()
   }
 }
 
