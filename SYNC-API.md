@@ -217,9 +217,8 @@ Request and response bodies are JSON, gzip-compressed.
 - Until the server has proved itself, iCloud stays available.
 
 ## Open questions
-1. **Public or private?** Either a public hostname (e.g. `breve.<your domain>`) with Caddy and
-   Let's Encrypt, or Tailscale only. With Tailscale the server isn't reachable from the
-   internet at all; Tailscale gives it a name and an HTTPS certificate, and every device needs
-   the Tailscale app. Tokens are still used either way.
+1. ~~Public or private?~~ Decided: public, at `breve.ytfc.com`, behind the Linode's existing
+   Nginx with Let's Encrypt. (Tailscale was ruled out: it may not be allowed on the work Mac,
+   and could clash with its VPN.) Deployment: BreveServer/deploy/DEPLOY.md.
 2. Should the server keep a full history of every record (an audit log), on top of note
    revisions? It's cheap, and handy for debugging sync.

@@ -35,8 +35,10 @@ RUN export DEBIAN_FRONTEND=noninteractive \
   && apt-get -q install -y --no-install-recommends ca-certificates tzdata \
   && rm -rf /var/lib/apt/lists/*
 
-# Run as an unprivileged user; blobs live in /data/blobs (mount a volume there).
-RUN useradd --user-group --create-home --system --home-dir /app breve \
+# Run as an unprivileged user; blobs live in /data/blobs (mount a volume there). The fixed
+# UID/GID 10001 lets a host folder be bind-mounted there: `install -d -o 10001 -g 10001 …`.
+RUN groupadd --system --gid 10001 breve \
+  && useradd --system --uid 10001 --gid breve --create-home --home-dir /app breve \
   && mkdir -p /data/blobs && chown -R breve:breve /data
 WORKDIR /app
 COPY --from=build --chown=breve:breve /staging /app

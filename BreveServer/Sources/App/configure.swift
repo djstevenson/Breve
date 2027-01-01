@@ -51,8 +51,10 @@ public func configure(_ app: Application) async throws {
   app.http.server.configuration.requestDecompression = .enabled
 
   // Middleware wraps every request, outermost first. Replace Vapor's default error middleware
-  // with one that answers `{ "reason": … }`, the shape SYNC-API.md promises.
+  // with one that answers `{ "reason": … }`, the shape SYNC-API.md promises. Replacing the
+  // defaults also drops Vapor's request logging, so ours goes outermost.
   app.middleware = Middlewares()
+  app.middleware.use(RequestLogMiddleware())
   app.middleware.use(SyncErrorMiddleware(environment: app.environment))
 
   // MARK: Commands

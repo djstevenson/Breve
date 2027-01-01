@@ -1,0 +1,9 @@
+# Scheduled jobs for the Breve server. Install: sudo cp breve.cron /etc/cron.d/breve
+# (files in /etc/cron.d name the user to run as; they must not be group- or world-writable).
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Nightly backup to /srv/breve/backups and Linode Object Storage, 03:30.
+30 3 * * * root /srv/breve/backup.sh >> /var/log/breve-backup.log 2>&1
+
+# Monthly: delete tombstones older than 180 days (SYNC-API.md), 04:15 on the 1st.
+15 4 1 * * root cd /srv/breve && docker compose run --rm server purge-tombstones >> /var/log/breve-purge.log 2>&1
